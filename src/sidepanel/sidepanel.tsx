@@ -665,7 +665,11 @@ const SidePanel: React.FC = () => {
       );
       toast.success("Bookmark added to current video!");
       setCurrentDraft((prev) =>
-        prev?.videoId === targetVideoId ? null : prev
+        prev?.videoId === targetVideoId &&
+        prev.timestamp === tsInput &&
+        prev.description === descInput
+          ? null
+          : prev
       );
       await loadVideos(false);
     } catch (err: any) {
