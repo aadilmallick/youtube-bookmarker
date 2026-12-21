@@ -375,8 +375,9 @@ const tableUrl = "https://ytbookmarkertable.netlify.app/";
       if (!note || !listEl) return;
 
       const idx = items.length;
-      const time = idx === 3 ? "00:12:30" : `00:${String(12 + idx).padStart(2, "0")}:15`;
-      const pct = Math.min(95, 83 + (idx - 3) * 4);
+      const totalSeconds = Math.min(899, 12 * 60 + 30 + (idx - 3) * 225);
+      const time = `00:${String(Math.floor(totalSeconds / 60)).padStart(2, "0")}:${String(totalSeconds % 60).padStart(2, "0")}`;
+      const pct = (totalSeconds / (15 * 60)) * 100;
       items.push({ time, pct, note });
 
       const li = document.createElement("li");
