@@ -25,7 +25,7 @@ import {
   convertSecondsToTimestamp,
   convertTimestampToSeconds,
 } from "../contentScript/lib";
-import { MessageTypes, sendMessageToContentScript } from "../utils/messages";
+import { MessageTypes } from "../utils/messages";
 import {
   FaTrash,
   FaEdit,
@@ -235,12 +235,57 @@ const SidePanel: React.FC = () => {
     url: string;
     title: string;
   } | null>(null);
+  const latestVideoIdRef = useRef<string | null>(null);
+  latestVideoIdRef.current = activeTabInfo?.videoId ?? null;
 
-  // Current Video quick-add form state
-  const [currentTimestamp, setCurrentTimestamp] = useState<string>("");
-  const [currentDescription, setCurrentDescription] = useState<string>("");
-  const [currentFormError, setCurrentFormError] = useState<string | null>(null);
+  // Current Video quick-add draft state, keyed by videoId so a draft for video A
+  // can never be rendered or saved against video B.
+  const [currentDraft, setCurrentDraft] = useState<{
+    videoId: string;
+    timestamp: string;
+    description: string;
+    error: string | null;
+  } | null>(null);
   const currentTsInputRef = useRef<HTMLInputElement>(null);
+  const tabCurrentRef = useRef<HTMLButtonElement>(null);
+  const tabAllRef = useRef<HTMLButtonElement>(null);
+
+  const activeVideoId = activeTabInfo?.videoId ?? null;
+  const matchingDraft =
+    activeVideoId && currentDraft?.videoId === activeVideoId
+      ? currentDraft
+      : null;
+  const currentTimestamp = matchingDraft?.timestamp ?? "";
+  const currentDescription = matchingDraft?.description ?? "";
+  const currentFormError = matchingDraft?.error ?? null;
+
+  const updateCurrentDraft = useCallback(
+    (
+      targetVideoId: string,
+      updater: (prev: {
+        timestamp: string;
+        description: string;
+        error: string | null;
+      }) => {
+        timestamp: string;
+        description: string;
+        error: string | null;
+      }
+    ) => {
+      setCurrentDraft((prev) => {
+        const base =
+          prev && prev.videoId === targetVideoId
+            ? {
+                timestamp: prev.timestamp,
+                description: prev.description,
+                error: prev.error,
+              }
+            : { timestamp: "", description: "", error: null };
+        return { videoId: targetVideoId, ...updater(base) };
+      });
+    },
+    []
+  );
 
   // All Videos manual add form state
   const [videoUrl, setVideoUrl] = useState<string>("");
@@ -482,7 +527,8 @@ const SidePanel: React.FC = () => {
   };
 
   /**
-   * Read the current playback time from the active YouTube tab's <video> element.
+   * Read the current playback time from the active YouTube tab's <video> element,
+   * preserving and verifying the video identity across tab switches and SPA navigations.
    */
   const handleCaptureCurrentTime = async () => {
     if (
@@ -494,28 +540,75 @@ const SidePanel: React.FC = () => {
       return;
     }
 
+    const targetTabId = activeTabInfo.tabId;
+    const targetVideoId = activeTabInfo.videoId;
+
     try {
       const results = await chrome.scripting.executeScript({
-        target: { tabId: activeTabInfo.tabId },
+        target: { tabId: targetTabId },
         func: () => {
           const videoEl = document.querySelector(
             "video.video-stream, video"
           ) as HTMLVideoElement | null;
           if (!videoEl || !Number.isFinite(videoEl.currentTime)) return null;
-          return Math.floor(videoEl.currentTime);
+          return {
+            seconds: Math.floor(videoEl.currentTime),
+            href: window.location.href,
+          };
         },
       });
-      const seconds = results?.[0]?.result;
-      if (typeof seconds === "number" && seconds >= 0) {
-        setCurrentTimestamp(
-          seconds >= 3600
-            ? `${Math.floor(seconds / 3600)}:${String(Math.floor((seconds % 3600) / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`
-            : convertSecondsToTimestamp(seconds)
-        );
-        setCurrentFormError(null);
-      } else {
+      const captured = results?.[0]?.result as
+        | { seconds: number; href: string }
+        | null
+        | undefined;
+      if (!captured || typeof captured.seconds !== "number" || captured.seconds < 0) {
         toast.warn("Could not read playback time from the YouTube player.");
+        return;
       }
+
+      // Verify the page that supplied the playback time still matches the selected video
+      const capturedVideoId =
+        typeof captured.href === "string" ? parseVideoId(captured.href) : "";
+      if (
+        capturedVideoId !== targetVideoId ||
+        latestVideoIdRef.current !== targetVideoId
+      ) {
+        refreshActiveTabInfo();
+        return;
+      }
+
+      // Also confirm the active browser tab did not switch or navigate while capture ran
+      if (chrome.tabs?.query) {
+        try {
+          const tabs = await chrome.tabs.query({
+            active: true,
+            currentWindow: true,
+          });
+          const liveTab = tabs[0];
+          const liveVideoId = liveTab?.url ? parseVideoId(liveTab.url) : "";
+          if (
+            liveTab?.id !== targetTabId ||
+            liveVideoId !== targetVideoId ||
+            latestVideoIdRef.current !== targetVideoId
+          ) {
+            refreshActiveTabInfo();
+            return;
+          }
+        } catch {
+          // If tab query fails, fall back to the already-verified capturedVideoId + ref check
+        }
+      }
+
+      const formatted =
+        captured.seconds >= 3600
+          ? `${Math.floor(captured.seconds / 3600)}:${String(Math.floor((captured.seconds % 3600) / 60)).padStart(2, "0")}:${String(captured.seconds % 60).padStart(2, "0")}`
+          : convertSecondsToTimestamp(captured.seconds);
+
+      updateCurrentDraft(targetVideoId, (prev) => ({
+        ...prev,
+        timestamp: formatted,
+        error: null,
+      }));
     } catch {
       toast.warn("Unable to read player time. You can still type MM:SS manually.");
     }
@@ -528,21 +621,33 @@ const SidePanel: React.FC = () => {
     e.preventDefault();
     if (!activeTabInfo) return;
 
-    const formattedTs = formatTimestamp(currentTimestamp);
+    const targetVideoId = activeTabInfo.videoId;
+    const targetTitle = currentVideo?.title || activeTabInfo.title;
+    const draftForTarget =
+      currentDraft?.videoId === targetVideoId ? currentDraft : null;
+    const tsInput = draftForTarget?.timestamp ?? "";
+    const descInput = draftForTarget?.description ?? "";
+
+    const formattedTs = formatTimestamp(tsInput);
     if (!formattedTs) {
-      setCurrentFormError(
-        "Use MM:SS or HH:MM:SS format (e.g., 01:23 or 1:05:40)."
-      );
+      updateCurrentDraft(targetVideoId, (prev) => ({
+        ...prev,
+        error: "Use MM:SS or HH:MM:SS format (e.g., 01:23 or 1:05:40).",
+      }));
       currentTsInputRef.current?.focus();
       return;
     }
 
     if (
       currentVideo &&
+      currentVideo.id === targetVideoId &&
       currentVideo.timestamps.some((ts) => ts.timestamp === formattedTs)
     ) {
       const dupMsg = `A bookmark at ${formattedTs} already exists for this video.`;
-      setCurrentFormError(dupMsg);
+      updateCurrentDraft(targetVideoId, (prev) => ({
+        ...prev,
+        error: dupMsg,
+      }));
       toast.warn(dupMsg);
       currentTsInputRef.current?.focus();
       return;
@@ -550,19 +655,18 @@ const SidePanel: React.FC = () => {
 
     try {
       setSubmitting(true);
-      const title = currentVideo?.title || activeTabInfo.title;
       await addTimestampSync(
         {
           timestamp: formattedTs,
-          description: currentDescription.trim(),
+          description: descInput.trim(),
         },
-        activeTabInfo.videoId,
-        title
+        targetVideoId,
+        targetTitle
       );
       toast.success("Bookmark added to current video!");
-      setCurrentTimestamp("");
-      setCurrentDescription("");
-      setCurrentFormError(null);
+      setCurrentDraft((prev) =>
+        prev?.videoId === targetVideoId ? null : prev
+      );
       await loadVideos(false);
     } catch (err: any) {
       toast.error("Failed to add bookmark: " + err.message);
@@ -690,14 +794,39 @@ const SidePanel: React.FC = () => {
     }
   };
 
+  // Clear stale draft state when switching to another video or non-YouTube tab
+  useEffect(() => {
+    setCurrentDraft((prev) =>
+      prev && prev.videoId === activeVideoId ? prev : null
+    );
+  }, [activeVideoId]);
+
   const handleSeekCurrentVideo = async (
     videoId: string,
     timestampStr: string
   ) => {
     const seconds = Math.max(0, Math.floor(safeTimestampToSeconds(timestampStr)));
+    if (typeof chrome === "undefined" || !chrome.tabs?.query) {
+      handlePlayTimestamp(videoId, timestampStr);
+      return;
+    }
+
     try {
-      await sendMessageToContentScript(MessageTypes.SEEK_TO_TIME, {
-        time: seconds,
+      const tabs = await chrome.tabs.query({
+        active: true,
+        currentWindow: true,
+      });
+      const tab = tabs[0];
+      const liveVideoId = tab?.url ? parseVideoId(tab.url) : "";
+      if (tab?.id === undefined || liveVideoId !== videoId) {
+        refreshActiveTabInfo();
+        handlePlayTimestamp(videoId, timestampStr);
+        return;
+      }
+
+      await chrome.tabs.sendMessage(tab.id, {
+        type: MessageTypes.SEEK_TO_TIME,
+        payload: { time: seconds },
       });
     } catch {
       handlePlayTimestamp(videoId, timestampStr);
@@ -749,6 +878,29 @@ const SidePanel: React.FC = () => {
     toast.error(message);
   }, []);
 
+  const activateTab = (nextTab: SidePanelTab, focusTab = false) => {
+    setActiveTab(nextTab);
+    if (nextTab === "current") {
+      refreshActiveTabInfo();
+      if (focusTab) tabCurrentRef.current?.focus();
+    } else if (focusTab) {
+      tabAllRef.current?.focus();
+    }
+  };
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.preventDefault();
+      activateTab(activeTab === "current" ? "all" : "current", true);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      activateTab("current", true);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      activateTab("all", true);
+    }
+  };
+
   return (
     <div className="sidepanel-container">
       <div className="sidepanel-top">
@@ -775,16 +927,16 @@ const SidePanel: React.FC = () => {
           aria-label="Bookmark views"
         >
           <button
+            ref={tabCurrentRef}
             type="button"
             role="tab"
             id="tab-current"
             aria-selected={activeTab === "current"}
             aria-controls="panel-current"
+            tabIndex={activeTab === "current" ? 0 : -1}
             className={`tab-btn ${activeTab === "current" ? "is-active" : ""}`}
-            onClick={() => {
-              setActiveTab("current");
-              refreshActiveTabInfo();
-            }}
+            onClick={() => activateTab("current")}
+            onKeyDown={handleTabKeyDown}
           >
             <span>Current Video</span>
             {activeTabInfo && (
@@ -794,13 +946,16 @@ const SidePanel: React.FC = () => {
             )}
           </button>
           <button
+            ref={tabAllRef}
             type="button"
             role="tab"
             id="tab-all"
             aria-selected={activeTab === "all"}
             aria-controls="panel-all"
+            tabIndex={activeTab === "all" ? 0 : -1}
             className={`tab-btn ${activeTab === "all" ? "is-active" : ""}`}
-            onClick={() => setActiveTab("all")}
+            onClick={() => activateTab("all")}
+            onKeyDown={handleTabKeyDown}
           >
             <span>All Videos</span>
             <span className="tab-badge">{videos.length}</span>
@@ -886,8 +1041,12 @@ const SidePanel: React.FC = () => {
                       placeholder="MM:SS or HH:MM:SS (e.g., 01:23)"
                       value={currentTimestamp}
                       onChange={(e) => {
-                        setCurrentTimestamp(e.target.value);
-                        if (currentFormError) setCurrentFormError(null);
+                        const value = e.target.value;
+                        updateCurrentDraft(activeTabInfo.videoId, (prev) => ({
+                          ...prev,
+                          timestamp: value,
+                          error: null,
+                        }));
                       }}
                       autoCorrect="off"
                       autoCapitalize="none"
@@ -917,7 +1076,13 @@ const SidePanel: React.FC = () => {
                       rows={2}
                       placeholder="Note for this timestamp..."
                       value={currentDescription}
-                      onChange={(e) => setCurrentDescription(e.target.value)}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        updateCurrentDraft(activeTabInfo.videoId, (prev) => ({
+                          ...prev,
+                          description: value,
+                        }));
+                      }}
                     />
                   </div>
 

@@ -9,11 +9,17 @@ export enum MessageTypes {
   ASK_VIDEO_ID = "ASK_VIDEO_ID",
   SEEK_TO_TIME = "SEEK_TO_TIME",
   SIMULATE_DEFAULT_SHORTCUT = "SIMULATE_DEFAULT_SHORTCUT",
+  BOOKMARK_MUTATION = "BOOKMARK_MUTATION",
 }
 
 export type SendingMessage = {
   type: Message;
-  payload?: { videoId?: string; videoTitle?: string; time?: number };
+  payload?: {
+    videoId?: string;
+    videoTitle?: string;
+    time?: number;
+    mutation?: unknown;
+  };
 };
 
 export type Response = SendingMessage["payload"];

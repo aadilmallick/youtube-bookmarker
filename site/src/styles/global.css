@@ -314,6 +314,7 @@ kbd {
   color: #d6d3cd;
   margin-block-end: 0.9rem;
   min-block-size: 2.7em;
+  overflow-wrap: anywhere;
 }
 
 .scrubber-track {
@@ -395,9 +396,12 @@ kbd {
 }
 
 .demo-note {
+  flex: 1;
+  min-inline-size: 0;
   font-size: 0.9rem;
   color: var(--ink);
   line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .demo-add-row {
