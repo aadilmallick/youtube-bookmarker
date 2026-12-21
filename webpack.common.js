@@ -9,6 +9,7 @@ module.exports = {
     options: path.resolve("src/options/options.tsx"),
     background: path.resolve("src/background/background.ts"),
     contentScript: path.resolve("src/contentScript/contentScript.tsx"),
+    sidepanel: path.resolve("src/sidepanel/sidepanel.tsx"),
   },
   module: {
     rules: [
@@ -42,7 +43,7 @@ module.exports = {
         },
       ],
     }),
-    ...getHtmlPlugins(["popup", "options"]),
+    ...getHtmlPlugins(["popup", "options", "sidepanel"]),
   ],
   output: {
     filename: "[name].js",
@@ -58,12 +59,23 @@ module.exports = {
 };
 
 function getHtmlPlugins(chunks) {
-  return chunks.map(
-    (chunk) =>
-      new HtmlPlugin({
-        title: "React Extension",
-        filename: `${chunk}.html`,
-        chunks: [chunk],
-      })
-  );
+  const titles = {
+    popup: "YouTube Bookmarker",
+    options: "YouTube Bookmarker Options",
+    sidepanel: "YouTube Bookmarks",
+  };
+
+  return chunks.map((chunk) => {
+    const options = {
+      title: titles[chunk] || "YouTube Bookmarker",
+      filename: `${chunk}.html`,
+      chunks: [chunk],
+    };
+
+    if (chunk === "sidepanel") {
+      options.template = path.resolve("src/sidepanel/sidepanel.html");
+    }
+
+    return new HtmlPlugin(options);
+  });
 }
