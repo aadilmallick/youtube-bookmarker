@@ -1,7 +1,11 @@
 const path = require("path");
+const webpack = require("webpack");
+const dotenv = require("dotenv");
 const CopyPlugin = require("copy-webpack-plugin");
 const HtmlPlugin = require("html-webpack-plugin");
 const { CleanWebpackPlugin } = require("clean-webpack-plugin");
+
+dotenv.config();
 
 module.exports = {
   entry: {
@@ -35,6 +39,12 @@ module.exports = {
     new CleanWebpackPlugin({
       cleanStaleWebpackAssets: false,
     }),
+    new webpack.DefinePlugin({
+      __GOOGLE_CLIENT_ID__: JSON.stringify(process.env.GOOGLE_CLIENT_ID || ""),
+      __GOOGLE_PICKER_API_KEY__: JSON.stringify(
+        process.env.GOOGLE_PICKER_API_KEY || ""
+      ),
+    }),
     new CopyPlugin({
       patterns: [
         {
@@ -64,6 +74,10 @@ function getHtmlPlugins(chunks) {
     options: "YouTube Bookmarker Options",
     sidepanel: "YouTube Bookmarks",
   };
+  const templates = {
+    options: path.resolve("src/options/options.html"),
+    sidepanel: path.resolve("src/sidepanel/sidepanel.html"),
+  };
 
   return chunks.map((chunk) => {
     const options = {
@@ -72,8 +86,8 @@ function getHtmlPlugins(chunks) {
       chunks: [chunk],
     };
 
-    if (chunk === "sidepanel") {
-      options.template = path.resolve("src/sidepanel/sidepanel.html");
+    if (templates[chunk]) {
+      options.template = templates[chunk];
     }
 
     return new HtmlPlugin(options);
