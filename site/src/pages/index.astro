@@ -1,0 +1,402 @@
+---
+import Layout from "../layouts/Layout.astro";
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+const privacyUrl = `${base}/privacy/`;
+const termsUrl = `${base}/terms/`;
+const chromeStoreUrl =
+  "https://chrome.google.com/webstore/detail/youtube-bookmarker/afkamhoafddblohdfjldodabchpgfofg";
+const githubUrl = "https://github.com/aadilmallick/youtube-bookmarker";
+const tableUrl = "https://ytbookmarkertable.netlify.app/";
+---
+
+<Layout
+  title="YouTube Bookmarker — Timestamp Notes for YouTube"
+  description="Save timestamped notes on any YouTube video with Ctrl+B, manage them in Chrome's Side Panel, and optionally sync private snapshots to your own Google Drive."
+  currentPath="home"
+>
+  <section class="hero">
+    <div class="container hero-grid">
+      <div class="hero-copy">
+        <h1>Save exact moments on YouTube. Keep them yours.</h1>
+        <p class="hero-lead">
+          Press <kbd>Ctrl+B</kbd> on any YouTube video to drop a timestamp note.
+          Review everything in Chrome&apos;s Side Panel, jump straight back to
+          the second you saved, and optionally sync versioned backups to your
+          own Google Drive with zero third-party servers.
+        </p>
+
+        <div class="hero-actions">
+          <a
+            class="btn btn-primary"
+            href={chromeStoreUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Install for Chrome
+          </a>
+          <a
+            class="btn btn-secondary"
+            href={githubUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            View Source on GitHub
+          </a>
+        </div>
+
+        <p class="hero-meta">
+          Free &amp; open source (MIT). Your bookmarks never touch our servers —
+          <a href={privacyUrl}>read our Privacy Policy</a>.
+        </p>
+      </div>
+
+      <!-- Interactive Product Preview -->
+      <div class="workbench" aria-label="Interactive bookmark preview">
+        <div class="workbench-bar">
+          <span class="workbench-title">
+            Systems Lecture — Memory Allocators
+          </span>
+          <span class="workbench-time" id="demo-current-time">00:04:12</span>
+        </div>
+
+        <div class="scrubber-area">
+          <p class="scrubber-caption" id="demo-caption">
+            Slab allocator diagram starts here — compares fragmentation against
+            buddy allocation.
+          </p>
+          <div class="scrubber-track" aria-hidden="true">
+            <div
+              class="scrubber-fill"
+              id="demo-fill"
+              style="width: 28%;"
+            ></div>
+            <button
+              type="button"
+              class="scrubber-pin"
+              style="left: 9%;"
+              data-idx="0"
+              aria-label="Jump to 00:01:20"
+            ></button>
+            <button
+              type="button"
+              class="scrubber-pin"
+              style="left: 28%;"
+              data-idx="1"
+              aria-label="Jump to 00:04:12"
+            ></button>
+            <button
+              type="button"
+              class="scrubber-pin"
+              style="left: 71%;"
+              data-idx="2"
+              aria-label="Jump to 00:10:45"
+            ></button>
+          </div>
+          <div class="scrubber-footer">
+            <span id="demo-elapsed">00:04:12</span>
+            <span>00:15:00</span>
+          </div>
+        </div>
+
+        <ul class="demo-list" id="demo-list">
+          <li class="demo-item" data-idx="0">
+            <button type="button" class="demo-ts-btn" data-idx="0">
+              00:01:20
+            </button>
+            <span class="demo-note">
+              Why free lists degrade under mixed allocation sizes.
+            </span>
+          </li>
+          <li class="demo-item is-active" data-idx="1">
+            <button type="button" class="demo-ts-btn" data-idx="1">
+              00:04:12
+            </button>
+            <span class="demo-note">
+              Slab allocator diagram starts here — compares fragmentation
+              against buddy allocation.
+            </span>
+          </li>
+          <li class="demo-item" data-idx="2">
+            <button type="button" class="demo-ts-btn" data-idx="2">
+              00:10:45
+            </button>
+            <span class="demo-note">
+              Benchmark walkthrough and takeaway for thread-local caches.
+            </span>
+          </li>
+        </ul>
+
+        <form class="demo-add-row" id="demo-form">
+          <label for="demo-note-input" class="skip-link">
+            Try adding a sample note
+          </label>
+          <input
+            id="demo-note-input"
+            type="text"
+            placeholder="Try adding a note at 00:12:30..."
+            autocomplete="off"
+          />
+          <button type="submit">Add note</button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <!-- Capture & Side Panel Workflow -->
+  <section class="section section-alt">
+    <div class="container">
+      <div class="section-header">
+        <h2>Built for studying, research, and long-form videos</h2>
+        <p>
+          Stay inside YouTube without juggling external note apps or losing your
+          place in a two-hour lecture.
+        </p>
+      </div>
+
+      <div class="split-row">
+        <ul class="feature-list">
+          <li>
+            <h3>Instant capture on the video player</h3>
+            <p>
+              Press <kbd>Ctrl+B</kbd> or click the player&apos;s <code>B+</code>
+              button to mark the exact second you are watching. Bookmarks also
+              appear directly on the YouTube progress bar so you can hover to
+              preview notes.
+            </p>
+          </li>
+          <li>
+            <h3>Two-tab Chrome Side Panel</h3>
+            <p>
+              Use the <strong>Current Video</strong> tab to capture the active
+              playback time and write notes directly to the video you are
+              watching. Switch to <strong>All Videos</strong> to search across
+              titles and notes, sort chronologically, edit descriptions, or jump
+              into any saved moment.
+            </p>
+          </li>
+          <li>
+            <h3>Portable JSON and table view</h3>
+            <p>
+              Copy your entire library as clean JSON from the pinned side panel
+              footer, export or import JSON files in Options, or inspect your
+              notes in the companion{" "}
+              <a href={tableUrl} target="_blank" rel="noopener noreferrer">
+                Bookmarks Table
+              </a>{" "}
+              viewer.
+            </p>
+          </li>
+        </ul>
+
+        <!-- Local-First & Google Drive Sync Architecture -->
+        <div class="architecture-panel">
+          <div class="arch-step">
+            <span class="arch-tag">Local</span>
+            <div>
+              <h3>Stored in Chrome first</h3>
+              <p>
+                Every video, timestamp, and description lives locally in{" "}
+                <code>chrome.storage.local</code>. Editing works offline with
+                zero accounts required.
+              </p>
+            </div>
+          </div>
+
+          <div class="arch-step">
+            <span class="arch-tag">Drive Sync</span>
+            <div>
+              <h3>Direct to your own Google Drive</h3>
+              <p>
+                When you choose to sync, the extension connects directly from
+                your browser to Google Drive using the narrow{" "}
+                <code>drive.file</code> scope — touching only the backup folder
+                it creates.
+              </p>
+            </div>
+          </div>
+
+          <div class="arch-step">
+            <span class="arch-tag">Zero Backend</span>
+            <div>
+              <h3>We never see or store your data</h3>
+              <p>
+                YouTube Bookmarker has no backend database, no analytics
+                trackers, and no third-party servers. Versioned ZIP snapshots
+                and conflict prompts protect your history across machines.
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Permissions Transparency -->
+  <section class="section">
+    <div class="container">
+      <div class="section-header">
+        <h2>Every Chrome permission, explained plainly</h2>
+        <p>
+          YouTube Bookmarker requests only the permissions required to save
+          timestamps on YouTube and optionally back them up to your Drive.
+        </p>
+      </div>
+
+      <div class="table-wrap">
+        <table class="spec-table">
+          <thead>
+            <tr>
+              <th scope="col">Permission</th>
+              <th scope="col">Why it is used</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>storage</code> &amp; <code>unlimitedStorage</code></td>
+              <td>
+                Saves your video bookmarks, timestamps, and descriptions locally
+                in Chrome without hitting tiny quota caps.
+              </td>
+            </tr>
+            <tr>
+              <td><code>sidePanel</code></td>
+              <td>
+                Displays the persistent YouTube Bookmarks manager alongside your
+                browser tabs.
+              </td>
+            </tr>
+            <tr>
+              <td><code>scripting</code> &amp; <code>youtube.com/watch*</code></td>
+              <td>
+                Injects the <code>B+</code> bookmark button, timeline markers,
+                and playback seeking exclusively on YouTube watch pages.
+              </td>
+            </tr>
+            <tr>
+              <td><code>identity</code></td>
+              <td>
+                Powers optional one-click Google sign-in via Chrome&apos;s
+                built-in OAuth flow when you connect Google Drive Sync.
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- Closing CTA -->
+  <section class="closing-band">
+    <div class="container">
+      <div class="closing-inner">
+        <div>
+          <h2>Start bookmarking YouTube timestamps today</h2>
+          <p>
+            Install the extension from the Chrome Web Store, or inspect every
+            line of source code on GitHub.
+          </p>
+        </div>
+        <div class="closing-actions">
+          <a
+            class="btn btn-primary"
+            href={chromeStoreUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Add to Chrome
+          </a>
+          <a class="btn btn-secondary" href={privacyUrl}>
+            Privacy Policy
+          </a>
+          <a class="btn btn-secondary" href={termsUrl}>
+            Terms of Service
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <script>
+    const items = [
+      {
+        time: "00:01:20",
+        pct: 9,
+        note: "Why free lists degrade under mixed allocation sizes.",
+      },
+      {
+        time: "00:04:12",
+        pct: 28,
+        note: "Slab allocator diagram starts here — compares fragmentation against buddy allocation.",
+      },
+      {
+        time: "00:10:45",
+        pct: 71,
+        note: "Benchmark walkthrough and takeaway for thread-local caches.",
+      },
+    ];
+
+    const listEl = document.getElementById("demo-list");
+    const captionEl = document.getElementById("demo-caption");
+    const currentTimeEl = document.getElementById("demo-current-time");
+    const elapsedEl = document.getElementById("demo-elapsed");
+    const fillEl = document.getElementById("demo-fill");
+    const formEl = document.getElementById("demo-form") as HTMLFormElement | null;
+    const inputEl = document.getElementById(
+      "demo-note-input"
+    ) as HTMLInputElement | null;
+
+    function selectIndex(idx: number) {
+      const item = items[idx];
+      if (!item || !captionEl || !currentTimeEl || !elapsedEl || !fillEl) return;
+      captionEl.textContent = item.note;
+      currentTimeEl.textContent = item.time;
+      elapsedEl.textContent = item.time;
+      fillEl.style.width = `${item.pct}%`;
+
+      listEl?.querySelectorAll(".demo-item").forEach((el) => {
+        el.classList.toggle(
+          "is-active",
+          Number(el.getAttribute("data-idx")) === idx
+        );
+      });
+    }
+
+    document.addEventListener("click", (event) => {
+      const target = (event.target as HTMLElement)?.closest("[data-idx]");
+      if (!target) return;
+      const idx = Number(target.getAttribute("data-idx"));
+      if (Number.isFinite(idx)) selectIndex(idx);
+    });
+
+    formEl?.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const note = inputEl?.value.trim();
+      if (!note || !listEl) return;
+
+      const idx = items.length;
+      const time = idx === 3 ? "00:12:30" : `00:${String(12 + idx).padStart(2, "0")}:15`;
+      const pct = Math.min(95, 83 + (idx - 3) * 4);
+      items.push({ time, pct, note });
+
+      const li = document.createElement("li");
+      li.className = "demo-item";
+      li.setAttribute("data-idx", String(idx));
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "demo-ts-btn";
+      btn.setAttribute("data-idx", String(idx));
+      btn.textContent = time;
+
+      const span = document.createElement("span");
+      span.className = "demo-note";
+      span.textContent = note;
+
+      li.append(btn, span);
+      listEl.append(li);
+      if (inputEl) inputEl.value = "";
+      selectIndex(idx);
+    });
+  </script>
+</Layout>

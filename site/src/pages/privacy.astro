@@ -1,0 +1,195 @@
+---
+import Layout from "../layouts/Layout.astro";
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+const termsUrl = `${base}/terms/`;
+const githubUrl = "https://github.com/aadilmallick/youtube-bookmarker";
+const issuesUrl = "https://github.com/aadilmallick/youtube-bookmarker/issues";
+---
+
+<Layout
+  title="Privacy Policy — YouTube Bookmarker"
+  description="Privacy Policy for YouTube Bookmarker. We never collect or store user data on any server; all bookmarks stay locally in Chrome and optionally sync directly to your own Google Drive."
+  currentPath="privacy"
+>
+  <article class="prose-page">
+    <div class="container prose-shell">
+      <header class="prose-header">
+        <h1>Privacy Policy</h1>
+        <p class="prose-updated">Last updated: December 21, 2026</p>
+      </header>
+
+      <div class="prose-callout">
+        <strong>Summary:</strong> YouTube Bookmarker does not operate any
+        backend servers and never collects, tracks, sells, or stores your
+        personal data. Your bookmarks are always stored locally in Chrome and,
+        only if you explicitly connect Google Drive Sync, synced directly
+        between your browser and your own Google Drive account.
+      </div>
+
+      <div class="prose-body">
+        <section>
+          <h2>1. Information Stored Locally in Your Browser</h2>
+          <p>
+            When you create bookmarks in YouTube Bookmarker, the extension
+            stores the following data locally on your device using Chrome&apos;s{" "}
+            <code>chrome.storage.local</code> API:
+          </p>
+          <ul>
+            <li>YouTube video IDs and video titles you choose to bookmark.</li>
+            <li>Timestamps and note descriptions you write for those videos.</li>
+            <li>
+              Sync metadata (such as your chosen Google Drive backup folder ID
+              and snapshot revision numbers) so manual sync can detect changes
+              and prevent conflicts.
+            </li>
+            <li>
+              Optional legacy GitHub Gist settings, only if you manually enter
+              them in the deprecated GitHub Gist section of the Options page.
+            </li>
+          </ul>
+          <p>
+            We have no access to any of this data. It remains exclusively inside
+            your Chrome profile unless you choose to export or sync it.
+          </p>
+        </section>
+
+        <section>
+          <h2>2. Optional Google Drive Sync</h2>
+          <p>
+            YouTube Bookmarker offers optional manual backup and synchronization
+            to your personal Google Drive using the open-source{" "}
+            <a
+              href="https://github.com/mallicka/google-drive-protocol"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Drive Sync Protocol
+            </a>
+            . When you click <strong>Connect Google Drive</strong>:
+          </p>
+          <ul>
+            <li>
+              Authentication happens directly between Chrome&apos;s{" "}
+              <code>chrome.identity</code> flow and Google OAuth 2.0. No
+              intermediary developer server receives your tokens or bookmarks.
+            </li>
+            <li>
+              The extension requests the narrow{" "}
+              <code>https://www.googleapis.com/auth/drive.file</code> scope,
+              which grants access <strong>only</strong> to backup files and the{" "}
+              <code>YouTube Bookmarker Backups</code> folder created or
+              explicitly selected by you for this extension. It cannot read,
+              modify, or delete unrelated files in your Google Drive.
+            </li>
+            <li>
+              OAuth access tokens are cached only in memory via{" "}
+              <code>chrome.storage.session</code> for the current browser
+              session and are cleared when you disconnect or close the browser.
+            </li>
+            <li>
+              The extension reads your Drive user permission ID from{" "}
+              <code>drive/v3/about</code> solely to verify that you remain
+              connected to the same Google account when restoring or updating a
+              backup folder.
+            </li>
+          </ul>
+        </section>
+
+        <section>
+          <h2>3. Google API Services User Data Policy (Limited Use)</h2>
+          <p>
+            YouTube Bookmarker&apos;s use and transfer to any other app of
+            information received from Google APIs will adhere to the{" "}
+            <a
+              href="https://developers.google.com/terms/api-services-user-data-policy"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Google API Services User Data Policy
+            </a>
+            , including the Limited Use requirements. Specifically:
+          </p>
+          <ul>
+            <li>
+              Google Drive data is accessed strictly to back up, synchronize,
+              and restore your YouTube bookmarks at your request.
+            </li>
+            <li>
+              We do not use Google user data for advertising, analytics,
+              profiling, or training AI/ML models.
+            </li>
+            <li>
+              We do not transfer, sell, or share Google user data with third
+              parties.
+            </li>
+          </ul>
+        </section>
+
+        <section>
+          <h2>4. Legacy GitHub Gist Sync (Deprecated)</h2>
+          <p>
+            If you choose to use the deprecated GitHub Gist sync option, your
+            browser communicates directly with <code>api.github.com</code> using
+            the Gist ID and Personal Access Token you enter. Those credentials
+            stay stored locally in Chrome and are never included in Google Drive
+            Sync snapshots.
+          </p>
+        </section>
+
+        <section>
+          <h2>5. Analytics, Cookies, and Third-Party Tracking</h2>
+          <p>
+            YouTube Bookmarker contains zero analytics SDKs, zero advertising
+            trackers, and zero telemetry beacons. We do not track your browsing
+            history or which YouTube videos you watch.
+          </p>
+        </section>
+
+        <section>
+          <h2>6. Managing, Exporting, and Deleting Your Data</h2>
+          <ul>
+            <li>
+              <strong>Export:</strong> Copy or download all bookmarks as JSON at
+              any time from the Side Panel footer or Options page.
+            </li>
+            <li>
+              <strong>Delete local data:</strong> Delete individual timestamps
+              or videos inside the Side Panel, or uninstall the extension to
+              remove Chrome local storage.
+            </li>
+            <li>
+              <strong>Disconnect &amp; revoke Google Drive access:</strong> Click{" "}
+              <strong>Disconnect</strong> inside the Google Drive Sync modal,
+              delete the <code>YouTube Bookmarker Backups</code> folder in your
+              Google Drive, or revoke access at any time in your{" "}
+              <a
+                href="https://myaccount.google.com/permissions"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Google Account Permissions
+              </a>{" "}
+              page.
+            </li>
+          </ul>
+        </section>
+
+        <section>
+          <h2>7. Open Source &amp; Contact</h2>
+          <p>
+            YouTube Bookmarker is open source and auditable at{" "}
+            <a href={githubUrl} target="_blank" rel="noopener noreferrer">
+              github.com/aadilmallick/youtube-bookmarker
+            </a>
+            . If you have privacy questions or concerns, please open an issue on{" "}
+            <a href={issuesUrl} target="_blank" rel="noopener noreferrer">
+              GitHub Issues
+            </a>
+            . See also our <a href={termsUrl}>Terms of Service</a>.
+          </p>
+        </section>
+      </div>
+    </div>
+  </article>
+</Layout>

@@ -1,0 +1,150 @@
+---
+interface Props {
+  title: string;
+  description: string;
+  currentPath?: "home" | "privacy" | "terms";
+}
+
+const { title, description, currentPath = "home" } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+const homeUrl = `${base}/`;
+const privacyUrl = `${base}/privacy/`;
+const termsUrl = `${base}/terms/`;
+const chromeStoreUrl =
+  "https://chrome.google.com/webstore/detail/youtube-bookmarker/afkamhoafddblohdfjldodabchpgfofg";
+const githubUrl = "https://github.com/aadilmallick/youtube-bookmarker";
+const tableUrl = "https://ytbookmarkertable.netlify.app/";
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content={description} />
+    <title>{title}</title>
+    <link rel="icon" type="image/png" href={`${base}/icon.png`} />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Skip to content</a>
+
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href={homeUrl}>
+          <img
+            src={`${base}/icon.png`}
+            alt=""
+            width="28"
+            height="28"
+            class="brand-mark"
+          />
+          <span>YouTube Bookmarker</span>
+        </a>
+
+        <nav class="site-nav" aria-label="Primary">
+          <a
+            href={homeUrl}
+            aria-current={currentPath === "home" ? "page" : undefined}
+          >
+            Overview
+          </a>
+          <a
+            href={privacyUrl}
+            aria-current={currentPath === "privacy" ? "page" : undefined}
+          >
+            Privacy Policy
+          </a>
+          <a
+            href={termsUrl}
+            aria-current={currentPath === "terms" ? "page" : undefined}
+          >
+            Terms of Service
+          </a>
+          <a
+            class="nav-cta"
+            href={chromeStoreUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Add to Chrome
+          </a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main-content">
+      <slot />
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div class="footer-brand">
+          <a class="brand" href={homeUrl}>
+            <img
+              src={`${base}/icon.png`}
+              alt=""
+              width="24"
+              height="24"
+              class="brand-mark"
+            />
+            <span>YouTube Bookmarker</span>
+          </a>
+          <p class="footer-note">
+            Local-first timestamp notes for YouTube. Stored in your browser and
+            optionally synced directly to your own Google Drive.
+          </p>
+        </div>
+
+        <div class="footer-columns">
+          <div class="footer-col">
+            <h2>Product</h2>
+            <ul>
+              <li><a href={homeUrl}>Home</a></li>
+              <li>
+                <a
+                  href={chromeStoreUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Chrome Web Store
+                </a>
+              </li>
+              <li>
+                <a href={tableUrl} target="_blank" rel="noopener noreferrer">
+                  Bookmarks Table
+                </a>
+              </li>
+              <li>
+                <a href={githubUrl} target="_blank" rel="noopener noreferrer">
+                  GitHub Source
+                </a>
+              </li>
+            </ul>
+          </div>
+
+          <div class="footer-col">
+            <h2>Legal</h2>
+            <ul>
+              <li><a href={privacyUrl}>Privacy Policy</a></li>
+              <li><a href={termsUrl}>Terms of Service</a></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <div class="container footer-bottom">
+        <p>MIT Licensed open-source extension. Not affiliated with YouTube or Google LLC.</p>
+      </div>
+    </footer>
+  </body>
+</html>
+
+<style is:global>
+  @import "../styles/global.css";
+</style>

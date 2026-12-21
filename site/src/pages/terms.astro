@@ -1,0 +1,120 @@
+---
+import Layout from "../layouts/Layout.astro";
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+const privacyUrl = `${base}/privacy/`;
+const githubUrl = "https://github.com/aadilmallick/youtube-bookmarker";
+const licenseUrl =
+  "https://github.com/aadilmallick/youtube-bookmarker/blob/main/LICENSE";
+const issuesUrl = "https://github.com/aadilmallick/youtube-bookmarker/issues";
+---
+
+<Layout
+  title="Terms of Service — YouTube Bookmarker"
+  description="Terms of Service for the YouTube Bookmarker Chrome extension."
+  currentPath="terms"
+>
+  <article class="prose-page">
+    <div class="container prose-shell">
+      <header class="prose-header">
+        <h1>Terms of Service</h1>
+        <p class="prose-updated">Last updated: December 21, 2026</p>
+      </header>
+
+      <div class="prose-callout">
+        <strong>In plain terms:</strong> YouTube Bookmarker is free,
+        open-source software licensed under the MIT License. You own your
+        bookmarks and control where they are stored and backed up.
+      </div>
+
+      <div class="prose-body">
+        <section>
+          <h2>1. Acceptance of Terms</h2>
+          <p>
+            By installing or using the YouTube Bookmarker Chrome extension or
+            visiting this website, you agree to these Terms of Service. If you
+            do not agree, simply uninstall the extension and discontinue use.
+          </p>
+        </section>
+
+        <section>
+          <h2>2. Open-Source License</h2>
+          <p>
+            YouTube Bookmarker is distributed under the{" "}
+            <a href={licenseUrl} target="_blank" rel="noopener noreferrer">
+              MIT License
+            </a>
+            . Source code is publicly available at{" "}
+            <a href={githubUrl} target="_blank" rel="noopener noreferrer">
+              github.com/aadilmallick/youtube-bookmarker
+            </a>
+            .
+          </p>
+        </section>
+
+        <section>
+          <h2>3. Your Data and Backups</h2>
+          <p>
+            All bookmarks, timestamps, and notes you create belong solely to
+            you. YouTube Bookmarker stores your data locally in Chrome and does
+            not maintain any server-side copy. You are responsible for keeping
+            backups of important notes — whether via the optional Google Drive
+            Sync integration or JSON export. Please review our{" "}
+            <a href={privacyUrl}>Privacy Policy</a> for details on how data is
+            handled.
+          </p>
+        </section>
+
+        <section>
+          <h2>4. Third-Party Services</h2>
+          <p>
+            YouTube Bookmarker interacts with YouTube web pages and, if enabled
+            by you, Google Drive APIs (or legacy GitHub Gists). Your use of
+            YouTube, Google Drive, and GitHub remains governed by their
+            respective terms of service and storage limits. YouTube Bookmarker
+            is an independent project and is not affiliated with, endorsed by,
+            or sponsored by YouTube, Google LLC, or GitHub.
+          </p>
+        </section>
+
+        <section>
+          <h2>5. Acceptable Use</h2>
+          <p>
+            You agree to use YouTube Bookmarker in compliance with applicable
+            laws and the terms of the platforms you visit. You may not use the
+            extension to attempt unauthorized access to any third-party account
+            or service.
+          </p>
+        </section>
+
+        <section>
+          <h2>6. Disclaimer of Warranties &amp; Limitation of Liability</h2>
+          <p>
+            Consistent with the MIT License, YouTube Bookmarker is provided
+            &ldquo;as is&rdquo;, without warranty of any kind, express or
+            implied, including but not limited to the warranties of
+            merchantability, fitness for a particular purpose, and
+            non-infringement. Because YouTube&apos;s web interface and browser
+            APIs may change over time, uninterrupted compatibility is not
+            guaranteed. In no event shall the authors or copyright holders be
+            liable for any claim, damages, data loss, or other liability arising
+            from the use of the software.
+          </p>
+        </section>
+
+        <section>
+          <h2>7. Updates and Contact</h2>
+          <p>
+            We may update these Terms of Service as the extension evolves.
+            Revisions will be published on this page with an updated date. For
+            questions or bug reports, please reach out via{" "}
+            <a href={issuesUrl} target="_blank" rel="noopener noreferrer">
+              GitHub Issues
+            </a>
+            .
+          </p>
+        </section>
+      </div>
+    </div>
+  </article>
+</Layout>
