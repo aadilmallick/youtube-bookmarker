@@ -1,4 +1,13 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  Component,
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createRoot } from "react-dom/client";
 import "./sidepanel.scss";
 import { ToastContainer, toast } from "react-toastify";
@@ -16,6 +25,7 @@ import {
   convertSecondsToTimestamp,
   convertTimestampToSeconds,
 } from "../contentScript/lib";
+import { MessageTypes } from "../utils/messages";
 import {
   FaTrash,
   FaEdit,
@@ -25,7 +35,50 @@ import {
   FaSearch,
   FaCog,
   FaBookmark,
+  FaCopy,
+  FaTable,
+  FaGoogleDrive,
+  FaClock,
+  FaPlay,
 } from "react-icons/fa";
+
+const LazyDriveSyncWidget = lazy(
+  () => import("../components/DriveSyncWidget")
+);
+
+class DriveSyncErrorBoundary extends Component<
+  { children: React.ReactNode; onReset: () => void },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="drive-fallback-banner" role="alert">
+          <span>Google Drive sync failed to load. Local bookmarks are unaffected.</span>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => {
+              this.setState({ hasError: false });
+              this.props.onReset();
+            }}
+          >
+            Dismiss
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+type SidePanelTab = "current" | "all";
 
 type ConfirmTarget =
   | { kind: "video"; videoId: string; title: string }
@@ -161,6 +214,7 @@ function attachClosedByFallback(dialog: HTMLDialogElement) {
 }
 
 const SidePanel: React.FC = () => {
+  const [activeTab, setActiveTab] = useState<SidePanelTab>("current");
   const [videos, setVideos] = useState<Video[]>([]);
   const [initialLoading, setInitialLoading] = useState<boolean>(true);
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -170,14 +224,70 @@ const SidePanel: React.FC = () => {
     [key: string]: boolean;
   }>({});
 
+  // Lazy-loaded Google Drive Sync modal state
+  const [driveSyncMounted, setDriveSyncMounted] = useState<boolean>(false);
+  const [driveSyncOpen, setDriveSyncOpen] = useState<boolean>(false);
+
   // Current active YouTube tab info (if available)
   const [activeTabInfo, setActiveTabInfo] = useState<{
+    tabId: number;
     videoId: string;
     url: string;
     title: string;
   } | null>(null);
+  const latestVideoIdRef = useRef<string | null>(null);
+  latestVideoIdRef.current = activeTabInfo?.videoId ?? null;
 
-  // Add Bookmark form state
+  // Current Video quick-add draft state, keyed by videoId so a draft for video A
+  // can never be rendered or saved against video B.
+  const [currentDraft, setCurrentDraft] = useState<{
+    videoId: string;
+    timestamp: string;
+    description: string;
+    error: string | null;
+  } | null>(null);
+  const currentTsInputRef = useRef<HTMLInputElement>(null);
+  const tabCurrentRef = useRef<HTMLButtonElement>(null);
+  const tabAllRef = useRef<HTMLButtonElement>(null);
+
+  const activeVideoId = activeTabInfo?.videoId ?? null;
+  const matchingDraft =
+    activeVideoId && currentDraft?.videoId === activeVideoId
+      ? currentDraft
+      : null;
+  const currentTimestamp = matchingDraft?.timestamp ?? "";
+  const currentDescription = matchingDraft?.description ?? "";
+  const currentFormError = matchingDraft?.error ?? null;
+
+  const updateCurrentDraft = useCallback(
+    (
+      targetVideoId: string,
+      updater: (prev: {
+        timestamp: string;
+        description: string;
+        error: string | null;
+      }) => {
+        timestamp: string;
+        description: string;
+        error: string | null;
+      }
+    ) => {
+      setCurrentDraft((prev) => {
+        const base =
+          prev && prev.videoId === targetVideoId
+            ? {
+                timestamp: prev.timestamp,
+                description: prev.description,
+                error: prev.error,
+              }
+            : { timestamp: "", description: "", error: null };
+        return { videoId: targetVideoId, ...updater(base) };
+      });
+    },
+    []
+  );
+
+  // All Videos manual add form state
   const [videoUrl, setVideoUrl] = useState<string>("");
   const [customTitle, setCustomTitle] = useState<string>("");
   const [timestamp, setTimestamp] = useState<string>("");
@@ -207,7 +317,7 @@ const SidePanel: React.FC = () => {
   const confirmDialogRef = useRef<HTMLDialogElement>(null);
   const confirmCancelBtnRef = useRef<HTMLButtonElement>(null);
 
-  const loadVideos = async (isInitial = false) => {
+  const loadVideos = useCallback(async (isInitial = false) => {
     try {
       if (isInitial) setInitialLoading(true);
       const bookmarks = await getSyncBookmarks();
@@ -217,9 +327,9 @@ const SidePanel: React.FC = () => {
     } finally {
       if (isInitial) setInitialLoading(false);
     }
-  };
+  }, []);
 
-  const refreshActiveTabInfo = async () => {
+  const refreshActiveTabInfo = useCallback(async () => {
     if (typeof chrome === "undefined" || !chrome.tabs?.query) return;
     try {
       const tabs = await chrome.tabs.query({
@@ -227,13 +337,14 @@ const SidePanel: React.FC = () => {
         currentWindow: true,
       });
       const tab = tabs[0];
-      if (tab?.url) {
+      if (tab?.id !== undefined && tab.url) {
         const id = parseVideoId(tab.url);
         if (id) {
           const cleanTitle = (tab.title || "")
             .replace(/\s*-\s*YouTube\s*$/i, "")
             .trim();
           setActiveTabInfo({
+            tabId: tab.id,
             videoId: id,
             url: tab.url,
             title: cleanTitle || `YouTube Video (${id})`,
@@ -245,7 +356,7 @@ const SidePanel: React.FC = () => {
     } catch {
       setActiveTabInfo(null);
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadVideos(true);
@@ -289,7 +400,7 @@ const SidePanel: React.FC = () => {
         }
       }
     };
-  }, []);
+  }, [loadVideos, refreshActiveTabInfo]);
 
   // Open/close native Edit <dialog>
   useEffect(() => {
@@ -324,7 +435,6 @@ const SidePanel: React.FC = () => {
         dialog.showModal();
       }
       requestAnimationFrame(() => {
-        // Focus safe action (Cancel) on destructive confirmations
         confirmCancelBtnRef.current?.focus();
       });
     } else if (dialog.open) {
@@ -333,6 +443,20 @@ const SidePanel: React.FC = () => {
 
     return detachFallback;
   }, [confirmTarget]);
+
+  const currentVideo = useMemo(() => {
+    if (!activeTabInfo) return null;
+    return videos.find((v) => v.id === activeTabInfo.videoId) || null;
+  }, [videos, activeTabInfo]);
+
+  const currentVideoSortedTimestamps = useMemo(() => {
+    if (!currentVideo) return [];
+    return [...currentVideo.timestamps].sort(
+      (a, b) =>
+        safeTimestampToSeconds(a.timestamp) -
+        safeTimestampToSeconds(b.timestamp)
+    );
+  }, [currentVideo]);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
@@ -382,6 +506,7 @@ const SidePanel: React.FC = () => {
   };
 
   const openAddFormForVideo = (videoId: string) => {
+    setActiveTab("all");
     setVideoUrl(videoId);
     setCustomTitle("");
     setTimestamp("");
@@ -401,6 +526,159 @@ const SidePanel: React.FC = () => {
     timestampInputRef.current?.focus();
   };
 
+  /**
+   * Read the current playback time from the active YouTube tab's <video> element,
+   * preserving and verifying the video identity across tab switches and SPA navigations.
+   */
+  const handleCaptureCurrentTime = async () => {
+    if (
+      !activeTabInfo ||
+      typeof chrome === "undefined" ||
+      !chrome.scripting?.executeScript
+    ) {
+      toast.warn("Open a YouTube video tab to capture its current time.");
+      return;
+    }
+
+    const targetTabId = activeTabInfo.tabId;
+    const targetVideoId = activeTabInfo.videoId;
+
+    try {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId: targetTabId },
+        func: () => {
+          const videoEl = document.querySelector(
+            "video.video-stream, video"
+          ) as HTMLVideoElement | null;
+          if (!videoEl || !Number.isFinite(videoEl.currentTime)) return null;
+          return {
+            seconds: Math.floor(videoEl.currentTime),
+            href: window.location.href,
+          };
+        },
+      });
+      const captured = results?.[0]?.result as
+        | { seconds: number; href: string }
+        | null
+        | undefined;
+      if (!captured || typeof captured.seconds !== "number" || captured.seconds < 0) {
+        toast.warn("Could not read playback time from the YouTube player.");
+        return;
+      }
+
+      // Verify the page that supplied the playback time still matches the selected video
+      const capturedVideoId =
+        typeof captured.href === "string" ? parseVideoId(captured.href) : "";
+      if (
+        capturedVideoId !== targetVideoId ||
+        latestVideoIdRef.current !== targetVideoId
+      ) {
+        refreshActiveTabInfo();
+        return;
+      }
+
+      // Also confirm the active browser tab did not switch or navigate while capture ran
+      if (chrome.tabs?.query) {
+        try {
+          const tabs = await chrome.tabs.query({
+            active: true,
+            currentWindow: true,
+          });
+          const liveTab = tabs[0];
+          const liveVideoId = liveTab?.url ? parseVideoId(liveTab.url) : "";
+          if (
+            liveTab?.id !== targetTabId ||
+            liveVideoId !== targetVideoId ||
+            latestVideoIdRef.current !== targetVideoId
+          ) {
+            refreshActiveTabInfo();
+            return;
+          }
+        } catch {
+          // If tab query fails, fall back to the already-verified capturedVideoId + ref check
+        }
+      }
+
+      const formatted =
+        captured.seconds >= 3600
+          ? `${Math.floor(captured.seconds / 3600)}:${String(Math.floor((captured.seconds % 3600) / 60)).padStart(2, "0")}:${String(captured.seconds % 60).padStart(2, "0")}`
+          : convertSecondsToTimestamp(captured.seconds);
+
+      updateCurrentDraft(targetVideoId, (prev) => ({
+        ...prev,
+        timestamp: formatted,
+        error: null,
+      }));
+    } catch {
+      toast.warn("Unable to read player time. You can still type MM:SS manually.");
+    }
+  };
+
+  /**
+   * Add a bookmark directly to the active YouTube video from the Current Video tab.
+   */
+  const handleAddCurrentVideoBookmark = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeTabInfo) return;
+
+    const targetVideoId = activeTabInfo.videoId;
+    const targetTitle = currentVideo?.title || activeTabInfo.title;
+    const draftForTarget =
+      currentDraft?.videoId === targetVideoId ? currentDraft : null;
+    const tsInput = draftForTarget?.timestamp ?? "";
+    const descInput = draftForTarget?.description ?? "";
+
+    const formattedTs = formatTimestamp(tsInput);
+    if (!formattedTs) {
+      updateCurrentDraft(targetVideoId, (prev) => ({
+        ...prev,
+        error: "Use MM:SS or HH:MM:SS format (e.g., 01:23 or 1:05:40).",
+      }));
+      currentTsInputRef.current?.focus();
+      return;
+    }
+
+    if (
+      currentVideo &&
+      currentVideo.id === targetVideoId &&
+      currentVideo.timestamps.some((ts) => ts.timestamp === formattedTs)
+    ) {
+      const dupMsg = `A bookmark at ${formattedTs} already exists for this video.`;
+      updateCurrentDraft(targetVideoId, (prev) => ({
+        ...prev,
+        error: dupMsg,
+      }));
+      toast.warn(dupMsg);
+      currentTsInputRef.current?.focus();
+      return;
+    }
+
+    try {
+      setSubmitting(true);
+      await addTimestampSync(
+        {
+          timestamp: formattedTs,
+          description: descInput.trim(),
+        },
+        targetVideoId,
+        targetTitle
+      );
+      toast.success("Bookmark added to current video!");
+      setCurrentDraft((prev) =>
+        prev?.videoId === targetVideoId &&
+        prev.timestamp === tsInput &&
+        prev.description === descInput
+          ? null
+          : prev
+      );
+      await loadVideos(false);
+    } catch (err: any) {
+      toast.error("Failed to add bookmark: " + err.message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleAddBookmark = async (e: React.FormEvent) => {
     e.preventDefault();
 
@@ -414,7 +692,8 @@ const SidePanel: React.FC = () => {
     }
 
     if (!formattedTs) {
-      nextErrors.timestamp = "Use MM:SS or HH:MM:SS format (e.g., 01:23 or 1:05:40).";
+      nextErrors.timestamp =
+        "Use MM:SS or HH:MM:SS format (e.g., 01:23 or 1:05:40).";
     }
 
     if (nextErrors.videoUrl || nextErrors.timestamp) {
@@ -519,6 +798,45 @@ const SidePanel: React.FC = () => {
     }
   };
 
+  // Clear stale draft state when switching to another video or non-YouTube tab
+  useEffect(() => {
+    setCurrentDraft((prev) =>
+      prev && prev.videoId === activeVideoId ? prev : null
+    );
+  }, [activeVideoId]);
+
+  const handleSeekCurrentVideo = async (
+    videoId: string,
+    timestampStr: string
+  ) => {
+    const seconds = Math.max(0, Math.floor(safeTimestampToSeconds(timestampStr)));
+    if (typeof chrome === "undefined" || !chrome.tabs?.query) {
+      handlePlayTimestamp(videoId, timestampStr);
+      return;
+    }
+
+    try {
+      const tabs = await chrome.tabs.query({
+        active: true,
+        currentWindow: true,
+      });
+      const tab = tabs[0];
+      const liveVideoId = tab?.url ? parseVideoId(tab.url) : "";
+      if (tab?.id === undefined || liveVideoId !== videoId) {
+        refreshActiveTabInfo();
+        handlePlayTimestamp(videoId, timestampStr);
+        return;
+      }
+
+      await chrome.tabs.sendMessage(tab.id, {
+        type: MessageTypes.SEEK_TO_TIME,
+        payload: { time: seconds },
+      });
+    } catch {
+      handlePlayTimestamp(videoId, timestampStr);
+    }
+  };
+
   const handlePlayTimestamp = (videoId: string, timestampStr: string) => {
     const seconds = Math.max(0, Math.floor(safeTimestampToSeconds(timestampStr)));
     const url = `https://www.youtube.com/watch?v=${videoId}&t=${seconds}s`;
@@ -530,401 +848,805 @@ const SidePanel: React.FC = () => {
     }
   };
 
+  const handleCopyJson = async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(videos, null, 2));
+      toast.success("Copied all bookmarks as JSON!");
+    } catch (err: any) {
+      toast.error("Failed to copy JSON: " + (err?.message || "Clipboard denied"));
+    }
+  };
+
+  const handleOpenDriveSync = () => {
+    setDriveSyncMounted(true);
+    setDriveSyncOpen(true);
+  };
+
   const handleOpenOptions = () => {
     if (typeof chrome !== "undefined" && chrome.runtime?.openOptionsPage) {
       chrome.runtime.openOptionsPage();
     }
   };
 
+  const canAutoSync = useCallback(
+    () => !editingTimestamp && !showAddForm && !submitting,
+    [editingTimestamp, showAddForm, submitting]
+  );
+
+  const handleDriveSyncComplete = useCallback(() => {
+    loadVideos(false);
+    toast.success("Google Drive sync complete!");
+  }, [loadVideos]);
+
+  const handleDriveSyncError = useCallback((message: string) => {
+    toast.error(message);
+  }, []);
+
+  const activateTab = (nextTab: SidePanelTab, focusTab = false) => {
+    setActiveTab(nextTab);
+    if (nextTab === "current") {
+      refreshActiveTabInfo();
+      if (focusTab) tabCurrentRef.current?.focus();
+    } else if (focusTab) {
+      tabAllRef.current?.focus();
+    }
+  };
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.preventDefault();
+      activateTab(activeTab === "current" ? "all" : "current", true);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      activateTab("current", true);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      activateTab("all", true);
+    }
+  };
+
   return (
     <div className="sidepanel-container">
-      <header className="sidepanel-header">
-        <div className="header-brand">
-          <FaBookmark className="brand-icon" aria-hidden="true" />
-          <h1>YouTube Bookmarks</h1>
-        </div>
-        <button
-          type="button"
-          className="icon-btn header-options-btn"
-          aria-label="Open sync and import options"
-          onClick={handleOpenOptions}
-        >
-          <FaCog aria-hidden="true" />
-        </button>
-      </header>
-
-      <main className="sidepanel-main">
-        <button
-          type="button"
-          className={`add-bookmark-toggle ${showAddForm ? "is-open" : ""}`}
-          aria-expanded={showAddForm}
-          aria-controls="add-bookmark-form"
-          onClick={() => {
-            if (showAddForm) {
-              closeAddForm();
-            } else {
-              setShowAddForm(true);
-              refreshActiveTabInfo();
-            }
-          }}
-        >
-          {showAddForm ? (
-            <>
-              <FaTimes aria-hidden="true" />
-              <span>Close Add Form</span>
-            </>
-          ) : (
-            <>
-              <FaPlus aria-hidden="true" />
-              <span>Add Manual Bookmark</span>
-            </>
-          )}
-        </button>
-
-        {showAddForm && (
-          <form
-            id="add-bookmark-form"
-            className="add-bookmark-form"
-            aria-labelledby="add-form-title"
-            onSubmit={handleAddBookmark}
-            noValidate
+      <div className="sidepanel-top">
+        <header className="sidepanel-header">
+          <div className="header-brand">
+            <FaBookmark className="brand-icon" aria-hidden="true" />
+            <h1>YouTube Bookmarks</h1>
+          </div>
+          <button
+            type="button"
+            className="icon-btn header-options-btn"
+            aria-label="Open sync and import options"
+            title="Sync & Options"
+            onClick={handleOpenOptions}
           >
-            <div className="form-header">
-              <h2 id="add-form-title">New Bookmark</h2>
-              {activeTabInfo && (
-                <button
-                  type="button"
-                  className="use-tab-btn"
-                  onClick={handleUseCurrentTab}
-                >
-                  Use current video
-                </button>
-              )}
-            </div>
+            <FaCog aria-hidden="true" />
+          </button>
+        </header>
 
-            <div className="form-group">
-              <label htmlFor="videoUrl">
-                YouTube URL or Video ID <span aria-hidden="true">*</span>
-              </label>
-              <input
-                ref={videoUrlInputRef}
-                id="videoUrl"
-                name="videoUrl"
-                type="text"
-                placeholder="dQw4w9WgXcQ or youtube.com/watch?v=..."
-                value={videoUrl}
-                onChange={(e) => {
-                  setVideoUrl(e.target.value);
-                  if (formErrors.videoUrl) {
-                    setFormErrors((prev) => ({ ...prev, videoUrl: undefined }));
-                  }
-                }}
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                required
-                aria-invalid={formErrors.videoUrl ? "true" : undefined}
-                aria-describedby={
-                  formErrors.videoUrl ? "videoUrl-error" : undefined
-                }
-              />
-              {formErrors.videoUrl && (
-                <p id="videoUrl-error" className="field-error" role="alert">
-                  {formErrors.videoUrl}
-                </p>
-              )}
-            </div>
-
-            <div className="form-group">
-              <label htmlFor="timestamp">
-                Timestamp <span aria-hidden="true">*</span>
-              </label>
-              <span id="timestamp-hint" className="field-hint">
-                Format: MM:SS or HH:MM:SS (e.g., 01:23)
+        {/* Two-Tab Navigation */}
+        <div
+          className="sidepanel-tabs"
+          role="tablist"
+          aria-label="Bookmark views"
+        >
+          <button
+            ref={tabCurrentRef}
+            type="button"
+            role="tab"
+            id="tab-current"
+            aria-selected={activeTab === "current"}
+            aria-controls="panel-current"
+            tabIndex={activeTab === "current" ? 0 : -1}
+            className={`tab-btn ${activeTab === "current" ? "is-active" : ""}`}
+            onClick={() => activateTab("current")}
+            onKeyDown={handleTabKeyDown}
+          >
+            <span>Current Video</span>
+            {activeTabInfo && (
+              <span className="tab-badge">
+                {currentVideo?.timestamps.length ?? 0}
               </span>
-              <input
-                ref={timestampInputRef}
-                id="timestamp"
-                name="timestamp"
-                type="text"
-                inputMode="numeric"
-                placeholder="01:23"
-                value={timestamp}
-                onChange={(e) => {
-                  setTimestamp(e.target.value);
-                  if (formErrors.timestamp) {
-                    setFormErrors((prev) => ({
-                      ...prev,
-                      timestamp: undefined,
-                    }));
-                  }
-                }}
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                required
-                aria-invalid={formErrors.timestamp ? "true" : undefined}
-                aria-describedby={
-                  formErrors.timestamp
-                    ? "timestamp-hint timestamp-error"
-                    : "timestamp-hint"
-                }
-              />
-              {formErrors.timestamp && (
-                <p id="timestamp-error" className="field-error" role="alert">
-                  {formErrors.timestamp}
+            )}
+          </button>
+          <button
+            ref={tabAllRef}
+            type="button"
+            role="tab"
+            id="tab-all"
+            aria-selected={activeTab === "all"}
+            aria-controls="panel-all"
+            tabIndex={activeTab === "all" ? 0 : -1}
+            className={`tab-btn ${activeTab === "all" ? "is-active" : ""}`}
+            onClick={() => activateTab("all")}
+            onKeyDown={handleTabKeyDown}
+          >
+            <span>All Videos</span>
+            <span className="tab-badge">{videos.length}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Scrollable Main Content with bottom padding above fixed footer */}
+      <main className="sidepanel-main">
+        {activeTab === "current" ? (
+          <section
+            id="panel-current"
+            role="tabpanel"
+            aria-labelledby="tab-current"
+            className="tab-panel"
+          >
+            {!activeTabInfo ? (
+              <div className="empty-state">
+                <p className="empty-title">No YouTube video active</p>
+                <p className="empty-subtitle">
+                  Open any YouTube video tab to quickly add and jump to
+                  timestamps here.
                 </p>
-              )}
-            </div>
-
-            <div className="form-group">
-              <label htmlFor="description">Description</label>
-              <textarea
-                id="description"
-                name="description"
-                rows={3}
-                placeholder="What happens at this timestamp?"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-              />
-            </div>
-
-            <div className="form-actions">
-              <button
-                type="submit"
-                className="btn-primary"
-                disabled={submitting}
-              >
-                {submitting ? "Saving..." : "Save"}
-              </button>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={closeAddForm}
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
-        )}
-
-        <search className="search-section">
-          <label htmlFor="bookmark-search" className="visually-hidden">
-            Search saved videos and bookmark descriptions
-          </label>
-          <div className="search-input-wrapper">
-            <FaSearch className="search-icon" aria-hidden="true" />
-            <input
-              id="bookmark-search"
-              type="search"
-              className="search-bar"
-              placeholder="Search videos or notes..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              autoCorrect="off"
-              autoCapitalize="none"
-              spellCheck={false}
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                className="search-clear-btn"
-                aria-label="Clear search"
-                onClick={() => setSearchQuery("")}
-              >
-                <FaTimes aria-hidden="true" />
-              </button>
-            )}
-          </div>
-        </search>
-
-        {!initialLoading && videos.length > 0 && (
-          <div className="list-toolbar">
-            <span className="list-stats">
-              {normalizedQuery
-                ? `${filteredVideos.length} of ${videos.length} videos`
-                : `${videos.length} ${videos.length === 1 ? "video" : "videos"} · ${totalBookmarksCount} ${totalBookmarksCount === 1 ? "bookmark" : "bookmarks"}`}
-            </span>
-            {filteredVideos.length > 1 && (
-              <button
-                type="button"
-                className="toggle-all-btn"
-                aria-expanded={allExpanded}
-                onClick={toggleAllVideos}
-              >
-                {allExpanded ? "Collapse all" : "Expand all"}
-              </button>
-            )}
-          </div>
-        )}
-
-        {initialLoading ? (
-          <div className="loading-state" role="status">
-            Loading bookmarks...
-          </div>
-        ) : videos.length === 0 ? (
-          <div className="empty-state">
-            <p className="empty-title">No bookmarks yet</p>
-            <p className="empty-subtitle">
-              Press <kbd>Ctrl+B</kbd> while watching YouTube or add one manually
-              above.
-            </p>
-            <a
-              className="btn-primary empty-link"
-              href="https://www.youtube.com"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Go to YouTube
-            </a>
-          </div>
-        ) : filteredVideos.length === 0 ? (
-          <div className="empty-state">
-            <p className="empty-title">No matching bookmarks</p>
-            <p className="empty-subtitle">
-              No videos or notes matched &ldquo;{searchQuery.trim()}&rdquo;.
-            </p>
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() => setSearchQuery("")}
-            >
-              Clear search
-            </button>
-          </div>
-        ) : (
-          <ul className="video-list" role="list">
-            {filteredVideos.map((video) => {
-              const isOpen = Boolean(expandedVideos[video.id]);
-              const sortedTimestamps = [...video.timestamps].sort(
-                (a, b) =>
-                  safeTimestampToSeconds(a.timestamp) -
-                  safeTimestampToSeconds(b.timestamp)
-              );
-
-              return (
-                <li key={video.id} className="video-card-item">
-                  <details
-                    className="video-card"
-                    open={isOpen}
-                    onToggle={(e) => {
-                      const nextOpen = (e.currentTarget as HTMLDetailsElement)
-                        .open;
-                      setExpandedVideos((prev) =>
-                        prev[video.id] === nextOpen
-                          ? prev
-                          : { ...prev, [video.id]: nextOpen }
-                      );
-                    }}
-                  >
-                    <summary className="video-card-summary">
-                      <span className="video-title" title={video.title}>
-                        {video.title}
-                      </span>
-                      <span
-                        className="bookmark-count"
-                        aria-label={`${video.timestamps.length} ${video.timestamps.length === 1 ? "bookmark" : "bookmarks"}`}
-                      >
-                        {video.timestamps.length}
-                      </span>
-                    </summary>
-
-                    <div className="timestamps-panel">
-                      {sortedTimestamps.length === 0 ? (
-                        <div className="empty-timestamps">
-                          <p>No timestamps saved for this video.</p>
-                          <button
-                            type="button"
-                            className="quick-add-btn"
-                            onClick={() => openAddFormForVideo(video.id)}
-                          >
-                            <FaPlus aria-hidden="true" /> Add timestamp
-                          </button>
-                        </div>
-                      ) : (
-                        <ul className="timestamps-list" role="list">
-                          {sortedTimestamps.map((ts) => (
-                            <li key={ts.timestamp} className="timestamp-item">
-                              <div className="timestamp-content">
-                                <button
-                                  type="button"
-                                  className="timestamp-link"
-                                  aria-label={`Open ${video.title} at ${ts.timestamp} in a new tab`}
-                                  onClick={() =>
-                                    handlePlayTimestamp(video.id, ts.timestamp)
-                                  }
-                                >
-                                  <span>{ts.timestamp}</span>
-                                  <FaExternalLinkAlt
-                                    className="ext-link-icon"
-                                    aria-hidden="true"
-                                  />
-                                </button>
-                                <p
-                                  className="timestamp-desc"
-                                  title={ts.description || undefined}
-                                >
-                                  {ts.description ? (
-                                    ts.description
-                                  ) : (
-                                    <span className="new-timestamp-span">
-                                      No description
-                                    </span>
-                                  )}
-                                </p>
-                              </div>
-                              <div className="timestamp-actions">
-                                <button
-                                  type="button"
-                                  className="icon-btn edit-ts-btn"
-                                  aria-label={`Edit description for ${ts.timestamp}`}
-                                  onClick={() => openEditModal(video, ts)}
-                                >
-                                  <FaEdit aria-hidden="true" />
-                                </button>
-                                <button
-                                  type="button"
-                                  className="icon-btn delete-ts-btn"
-                                  aria-label={`Delete bookmark at ${ts.timestamp}`}
-                                  onClick={() =>
-                                    setConfirmTarget({
-                                      kind: "timestamp",
-                                      videoId: video.id,
-                                      title: video.title,
-                                      timestamp: ts.timestamp,
-                                    })
-                                  }
-                                >
-                                  <FaTrash aria-hidden="true" />
-                                </button>
-                              </div>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                  </details>
-
+                <div className="empty-actions">
                   <button
                     type="button"
-                    className="icon-btn delete-video-btn"
-                    aria-label={`Delete all bookmarks for ${video.title}`}
-                    onClick={() =>
-                      setConfirmTarget({
-                        kind: "video",
-                        videoId: video.id,
-                        title: video.title,
-                      })
-                    }
+                    className="btn-primary"
+                    onClick={() => setActiveTab("all")}
                   >
-                    <FaTrash aria-hidden="true" />
+                    Browse All Videos
                   </button>
-                </li>
-              );
-            })}
-          </ul>
+                  <a
+                    className="btn-secondary"
+                    href="https://www.youtube.com"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Open YouTube
+                  </a>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="current-video-banner">
+                  <span className="current-video-label">Now watching</span>
+                  <h2
+                    className="current-video-title"
+                    title={currentVideo?.title || activeTabInfo.title}
+                  >
+                    {currentVideo?.title || activeTabInfo.title}
+                  </h2>
+                </div>
+
+                {/* Direct Bookmark Form for Current Video */}
+                <form
+                  className="add-bookmark-form current-add-form"
+                  aria-labelledby="current-add-title"
+                  onSubmit={handleAddCurrentVideoBookmark}
+                  noValidate
+                >
+                  <div className="form-header">
+                    <h3 id="current-add-title">Add to Current Video</h3>
+                    <button
+                      type="button"
+                      className="use-tab-btn"
+                      onClick={handleCaptureCurrentTime}
+                    >
+                      <FaClock aria-hidden="true" />
+                      <span>Use current time</span>
+                    </button>
+                  </div>
+
+                  <div className="form-group">
+                    <label htmlFor="currentTimestamp">
+                      Timestamp <span aria-hidden="true">*</span>
+                    </label>
+                    <input
+                      ref={currentTsInputRef}
+                      id="currentTimestamp"
+                      name="currentTimestamp"
+                      type="text"
+                      inputMode="numeric"
+                      placeholder="MM:SS or HH:MM:SS (e.g., 01:23)"
+                      value={currentTimestamp}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        updateCurrentDraft(activeTabInfo.videoId, (prev) => ({
+                          ...prev,
+                          timestamp: value,
+                          error: null,
+                        }));
+                      }}
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      required
+                      aria-invalid={currentFormError ? "true" : undefined}
+                      aria-describedby={
+                        currentFormError ? "currentTimestamp-error" : undefined
+                      }
+                    />
+                    {currentFormError && (
+                      <p
+                        id="currentTimestamp-error"
+                        className="field-error"
+                        role="alert"
+                      >
+                        {currentFormError}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="form-group">
+                    <label htmlFor="currentDescription">Description</label>
+                    <textarea
+                      id="currentDescription"
+                      name="currentDescription"
+                      rows={2}
+                      placeholder="Note for this timestamp..."
+                      value={currentDescription}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        updateCurrentDraft(activeTabInfo.videoId, (prev) => ({
+                          ...prev,
+                          description: value,
+                        }));
+                      }}
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="btn-primary current-submit-btn"
+                    disabled={submitting}
+                  >
+                    <FaPlus aria-hidden="true" />
+                    <span>
+                      {submitting ? "Saving..." : "Add Bookmark"}
+                    </span>
+                  </button>
+                </form>
+
+                {/* Current Video Timestamps List */}
+                <div className="current-timestamps-section">
+                  <div className="list-toolbar">
+                    <span className="list-stats">
+                      {currentVideoSortedTimestamps.length}{" "}
+                      {currentVideoSortedTimestamps.length === 1
+                        ? "bookmark"
+                        : "bookmarks"}{" "}
+                      on this video
+                    </span>
+                  </div>
+
+                  {currentVideoSortedTimestamps.length === 0 ? (
+                    <div className="empty-state compact">
+                      <p className="empty-title">No timestamps yet</p>
+                      <p className="empty-subtitle">
+                        Use the form above or press <kbd>Ctrl+B</kbd> on the
+                        video player.
+                      </p>
+                    </div>
+                  ) : (
+                    <ul
+                      className="timestamps-list standalone-timestamps"
+                      role="list"
+                    >
+                      {currentVideoSortedTimestamps.map((ts) => (
+                        <li key={ts.timestamp} className="timestamp-item">
+                          <div className="timestamp-content">
+                            <button
+                              type="button"
+                              className="timestamp-link"
+                              aria-label={`Seek video to ${ts.timestamp}`}
+                              onClick={() =>
+                                handleSeekCurrentVideo(
+                                  activeTabInfo.videoId,
+                                  ts.timestamp
+                                )
+                              }
+                            >
+                              <FaPlay
+                                className="ext-link-icon"
+                                aria-hidden="true"
+                              />
+                              <span>{ts.timestamp}</span>
+                            </button>
+                            <p
+                              className="timestamp-desc"
+                              title={ts.description || undefined}
+                            >
+                              {ts.description ? (
+                                ts.description
+                              ) : (
+                                <span className="new-timestamp-span">
+                                  No description
+                                </span>
+                              )}
+                            </p>
+                          </div>
+                          <div className="timestamp-actions">
+                            <button
+                              type="button"
+                              className="icon-btn edit-ts-btn"
+                              aria-label={`Edit description for ${ts.timestamp}`}
+                              onClick={() =>
+                                currentVideo && openEditModal(currentVideo, ts)
+                              }
+                            >
+                              <FaEdit aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn delete-ts-btn"
+                              aria-label={`Delete bookmark at ${ts.timestamp}`}
+                              onClick={() =>
+                                setConfirmTarget({
+                                  kind: "timestamp",
+                                  videoId: activeTabInfo.videoId,
+                                  title:
+                                    currentVideo?.title || activeTabInfo.title,
+                                  timestamp: ts.timestamp,
+                                })
+                              }
+                            >
+                              <FaTrash aria-hidden="true" />
+                            </button>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </>
+            )}
+          </section>
+        ) : (
+          <section
+            id="panel-all"
+            role="tabpanel"
+            aria-labelledby="tab-all"
+            className="tab-panel"
+          >
+            <button
+              type="button"
+              className={`add-bookmark-toggle ${showAddForm ? "is-open" : ""}`}
+              aria-expanded={showAddForm}
+              aria-controls="add-bookmark-form"
+              onClick={() => {
+                if (showAddForm) {
+                  closeAddForm();
+                } else {
+                  setShowAddForm(true);
+                  refreshActiveTabInfo();
+                }
+              }}
+            >
+              {showAddForm ? (
+                <>
+                  <FaTimes aria-hidden="true" />
+                  <span>Close Add Form</span>
+                </>
+              ) : (
+                <>
+                  <FaPlus aria-hidden="true" />
+                  <span>Add Manual Bookmark</span>
+                </>
+              )}
+            </button>
+
+            {showAddForm && (
+              <form
+                id="add-bookmark-form"
+                className="add-bookmark-form"
+                aria-labelledby="add-form-title"
+                onSubmit={handleAddBookmark}
+                noValidate
+              >
+                <div className="form-header">
+                  <h2 id="add-form-title">New Bookmark</h2>
+                  {activeTabInfo && (
+                    <button
+                      type="button"
+                      className="use-tab-btn"
+                      onClick={handleUseCurrentTab}
+                    >
+                      Use current video
+                    </button>
+                  )}
+                </div>
+
+                <div className="form-group">
+                  <label htmlFor="videoUrl">
+                    YouTube URL or Video ID <span aria-hidden="true">*</span>
+                  </label>
+                  <input
+                    ref={videoUrlInputRef}
+                    id="videoUrl"
+                    name="videoUrl"
+                    type="text"
+                    placeholder="dQw4w9WgXcQ or youtube.com/watch?v=..."
+                    value={videoUrl}
+                    onChange={(e) => {
+                      setVideoUrl(e.target.value);
+                      if (formErrors.videoUrl) {
+                        setFormErrors((prev) => ({
+                          ...prev,
+                          videoUrl: undefined,
+                        }));
+                      }
+                    }}
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    required
+                    aria-invalid={formErrors.videoUrl ? "true" : undefined}
+                    aria-describedby={
+                      formErrors.videoUrl ? "videoUrl-error" : undefined
+                    }
+                  />
+                  {formErrors.videoUrl && (
+                    <p id="videoUrl-error" className="field-error" role="alert">
+                      {formErrors.videoUrl}
+                    </p>
+                  )}
+                </div>
+
+                <div className="form-group">
+                  <label htmlFor="timestamp">
+                    Timestamp <span aria-hidden="true">*</span>
+                  </label>
+                  <span id="timestamp-hint" className="field-hint">
+                    Format: MM:SS or HH:MM:SS (e.g., 01:23)
+                  </span>
+                  <input
+                    ref={timestampInputRef}
+                    id="timestamp"
+                    name="timestamp"
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="01:23"
+                    value={timestamp}
+                    onChange={(e) => {
+                      setTimestamp(e.target.value);
+                      if (formErrors.timestamp) {
+                        setFormErrors((prev) => ({
+                          ...prev,
+                          timestamp: undefined,
+                        }));
+                      }
+                    }}
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    required
+                    aria-invalid={formErrors.timestamp ? "true" : undefined}
+                    aria-describedby={
+                      formErrors.timestamp
+                        ? "timestamp-hint timestamp-error"
+                        : "timestamp-hint"
+                    }
+                  />
+                  {formErrors.timestamp && (
+                    <p
+                      id="timestamp-error"
+                      className="field-error"
+                      role="alert"
+                    >
+                      {formErrors.timestamp}
+                    </p>
+                  )}
+                </div>
+
+                <div className="form-group">
+                  <label htmlFor="description">Description</label>
+                  <textarea
+                    id="description"
+                    name="description"
+                    rows={3}
+                    placeholder="What happens at this timestamp?"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                  />
+                </div>
+
+                <div className="form-actions">
+                  <button
+                    type="submit"
+                    className="btn-primary"
+                    disabled={submitting}
+                  >
+                    {submitting ? "Saving..." : "Save"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={closeAddForm}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <search className="search-section">
+              <label htmlFor="bookmark-search" className="visually-hidden">
+                Search saved videos and bookmark descriptions
+              </label>
+              <div className="search-input-wrapper">
+                <FaSearch className="search-icon" aria-hidden="true" />
+                <input
+                  id="bookmark-search"
+                  type="search"
+                  className="search-bar"
+                  placeholder="Search videos or notes..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    className="search-clear-btn"
+                    aria-label="Clear search"
+                    onClick={() => setSearchQuery("")}
+                  >
+                    <FaTimes aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            </search>
+
+            {!initialLoading && videos.length > 0 && (
+              <div className="list-toolbar">
+                <span className="list-stats">
+                  {normalizedQuery
+                    ? `${filteredVideos.length} of ${videos.length} videos`
+                    : `${videos.length} ${videos.length === 1 ? "video" : "videos"} · ${totalBookmarksCount} ${totalBookmarksCount === 1 ? "bookmark" : "bookmarks"}`}
+                </span>
+                {filteredVideos.length > 1 && (
+                  <button
+                    type="button"
+                    className="toggle-all-btn"
+                    aria-expanded={allExpanded}
+                    onClick={toggleAllVideos}
+                  >
+                    {allExpanded ? "Collapse all" : "Expand all"}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {initialLoading ? (
+              <div className="loading-state" role="status">
+                Loading bookmarks...
+              </div>
+            ) : videos.length === 0 ? (
+              <div className="empty-state">
+                <p className="empty-title">No bookmarks yet</p>
+                <p className="empty-subtitle">
+                  Press <kbd>Ctrl+B</kbd> while watching YouTube or add one
+                  manually above.
+                </p>
+                <a
+                  className="btn-primary empty-link"
+                  href="https://www.youtube.com"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Go to YouTube
+                </a>
+              </div>
+            ) : filteredVideos.length === 0 ? (
+              <div className="empty-state">
+                <p className="empty-title">No matching bookmarks</p>
+                <p className="empty-subtitle">
+                  No videos or notes matched &ldquo;{searchQuery.trim()}&rdquo;.
+                </p>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setSearchQuery("")}
+                >
+                  Clear search
+                </button>
+              </div>
+            ) : (
+              <ul className="video-list" role="list">
+                {filteredVideos.map((video) => {
+                  const isOpen = Boolean(expandedVideos[video.id]);
+                  const sortedTimestamps = [...video.timestamps].sort(
+                    (a, b) =>
+                      safeTimestampToSeconds(a.timestamp) -
+                      safeTimestampToSeconds(b.timestamp)
+                  );
+
+                  return (
+                    <li key={video.id} className="video-card-item">
+                      <details
+                        className="video-card"
+                        open={isOpen}
+                        onToggle={(e) => {
+                          const nextOpen = (
+                            e.currentTarget as HTMLDetailsElement
+                          ).open;
+                          setExpandedVideos((prev) =>
+                            prev[video.id] === nextOpen
+                              ? prev
+                              : { ...prev, [video.id]: nextOpen }
+                          );
+                        }}
+                      >
+                        <summary className="video-card-summary">
+                          <span className="video-title" title={video.title}>
+                            {video.title}
+                          </span>
+                          <span
+                            className="bookmark-count"
+                            aria-label={`${video.timestamps.length} ${video.timestamps.length === 1 ? "bookmark" : "bookmarks"}`}
+                          >
+                            {video.timestamps.length}
+                          </span>
+                        </summary>
+
+                        <div className="timestamps-panel">
+                          {sortedTimestamps.length === 0 ? (
+                            <div className="empty-timestamps">
+                              <p>No timestamps saved for this video.</p>
+                              <button
+                                type="button"
+                                className="quick-add-btn"
+                                onClick={() => openAddFormForVideo(video.id)}
+                              >
+                                <FaPlus aria-hidden="true" /> Add timestamp
+                              </button>
+                            </div>
+                          ) : (
+                            <ul className="timestamps-list" role="list">
+                              {sortedTimestamps.map((ts) => (
+                                <li
+                                  key={ts.timestamp}
+                                  className="timestamp-item"
+                                >
+                                  <div className="timestamp-content">
+                                    <button
+                                      type="button"
+                                      className="timestamp-link"
+                                      aria-label={`Open ${video.title} at ${ts.timestamp} in a new tab`}
+                                      onClick={() =>
+                                        handlePlayTimestamp(
+                                          video.id,
+                                          ts.timestamp
+                                        )
+                                      }
+                                    >
+                                      <span>{ts.timestamp}</span>
+                                      <FaExternalLinkAlt
+                                        className="ext-link-icon"
+                                        aria-hidden="true"
+                                      />
+                                    </button>
+                                    <p
+                                      className="timestamp-desc"
+                                      title={ts.description || undefined}
+                                    >
+                                      {ts.description ? (
+                                        ts.description
+                                      ) : (
+                                        <span className="new-timestamp-span">
+                                          No description
+                                        </span>
+                                      )}
+                                    </p>
+                                  </div>
+                                  <div className="timestamp-actions">
+                                    <button
+                                      type="button"
+                                      className="icon-btn edit-ts-btn"
+                                      aria-label={`Edit description for ${ts.timestamp}`}
+                                      onClick={() => openEditModal(video, ts)}
+                                    >
+                                      <FaEdit aria-hidden="true" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="icon-btn delete-ts-btn"
+                                      aria-label={`Delete bookmark at ${ts.timestamp}`}
+                                      onClick={() =>
+                                        setConfirmTarget({
+                                          kind: "timestamp",
+                                          videoId: video.id,
+                                          title: video.title,
+                                          timestamp: ts.timestamp,
+                                        })
+                                      }
+                                    >
+                                      <FaTrash aria-hidden="true" />
+                                    </button>
+                                  </div>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      </details>
+
+                      <button
+                        type="button"
+                        className="icon-btn delete-video-btn"
+                        aria-label={`Delete all bookmarks for ${video.title}`}
+                        onClick={() =>
+                          setConfirmTarget({
+                            kind: "video",
+                            videoId: video.id,
+                            title: video.title,
+                          })
+                        }
+                      >
+                        <FaTrash aria-hidden="true" />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
         )}
       </main>
+
+      {/* Fixed Bottom Utilities Bar */}
+      <footer className="sidepanel-footer" aria-label="Bookmark utilities">
+        <button
+          type="button"
+          className="footer-action-btn copy-json-btn"
+          onClick={handleCopyJson}
+          title="Copy all bookmarks as JSON"
+        >
+          <FaCopy aria-hidden="true" />
+          <span>Copy JSON</span>
+        </button>
+
+        <a
+          className="footer-action-btn table-link-btn"
+          href="https://ytbookmarkertable.netlify.app/"
+          target="_blank"
+          rel="noopener noreferrer"
+          title="Open Bookmarks Table viewer"
+        >
+          <FaTable aria-hidden="true" />
+          <span>Table</span>
+          <FaExternalLinkAlt className="footer-ext-icon" aria-hidden="true" />
+        </a>
+
+        <button
+          type="button"
+          className="footer-action-btn drive-sync-btn"
+          onClick={handleOpenDriveSync}
+          title="Sync bookmarks with Google Drive"
+        >
+          <FaGoogleDrive aria-hidden="true" />
+          <span>Drive Sync</span>
+        </button>
+      </footer>
+
+      {/* Lazy-loaded Google Drive Sync Modal */}
+      {driveSyncMounted && (
+        <DriveSyncErrorBoundary onReset={() => setDriveSyncOpen(false)}>
+          <Suspense
+            fallback={
+              <div className="drive-loading-pill" role="status">
+                Loading Google Drive Sync…
+              </div>
+            }
+          >
+            <LazyDriveSyncWidget
+              variant="modal"
+              isOpen={driveSyncOpen}
+              onClose={() => setDriveSyncOpen(false)}
+              canAutoSync={canAutoSync}
+              onSyncComplete={handleDriveSyncComplete}
+              onError={handleDriveSyncError}
+            />
+          </Suspense>
+        </DriveSyncErrorBoundary>
+      )}
 
       {/* Native Edit Description Modal Dialog */}
       <dialog

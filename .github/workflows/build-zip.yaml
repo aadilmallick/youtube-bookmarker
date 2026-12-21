@@ -31,6 +31,9 @@ jobs:
         run: npm install
 
       - name: Build
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_PICKER_API_KEY: ${{ secrets.GOOGLE_PICKER_API_KEY }}
         run: npm run build
 
       - name: Zip extension

@@ -4,6 +4,10 @@ import {
   addMessageListenerAsync,
   sendMessageToContentScript,
 } from "../utils/messages";
+import {
+  type BookmarkMutation,
+  executeBookmarkMutation,
+} from "../utils/storage";
 
 chrome.runtime.onInstalled.addListener(async () => {
   // TODO: do not reset storage when installed. only set default when empty
@@ -21,6 +25,32 @@ chrome.storage.local.getBytesInUse(null, function (bytesUsed) {
 
   // Log the usage
   // console.log("Local storage usage: " + kilobytesUsed + " KB");
+});
+
+// Serialize bookmark writes coming from content scripts (youtube.com origin)
+// through the extension origin's Web Lock shared with sidepanel, options, and Drive restore.
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type !== MessageTypes.BOOKMARK_MUTATION) {
+    return false;
+  }
+  if (sender.id !== chrome.runtime.id) {
+    sendResponse({ ok: false, error: "Unauthorized sender." });
+    return false;
+  }
+  const mutation = message?.payload?.mutation as BookmarkMutation | undefined;
+  if (!mutation || typeof mutation.kind !== "string") {
+    sendResponse({ ok: false, error: "Invalid bookmark mutation." });
+    return false;
+  }
+  executeBookmarkMutation(mutation)
+    .then(() => sendResponse({ ok: true }))
+    .catch((err: unknown) =>
+      sendResponse({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    );
+  return true;
 });
 
 // callback function is async, and you can choose whether to send response.
