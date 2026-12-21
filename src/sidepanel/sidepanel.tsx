@@ -507,7 +507,11 @@ const SidePanel: React.FC = () => {
       });
       const seconds = results?.[0]?.result;
       if (typeof seconds === "number" && seconds >= 0) {
-        setCurrentTimestamp(convertSecondsToTimestamp(seconds));
+        setCurrentTimestamp(
+          seconds >= 3600
+            ? `${Math.floor(seconds / 3600)}:${String(Math.floor((seconds % 3600) / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`
+            : convertSecondsToTimestamp(seconds)
+        );
         setCurrentFormError(null);
       } else {
         toast.warn("Could not read playback time from the YouTube player.");
