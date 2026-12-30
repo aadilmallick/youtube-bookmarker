@@ -28,7 +28,6 @@ import {
 import { MessageTypes } from "../utils/messages";
 import {
   FaTrash,
-  FaEdit,
   FaPlus,
   FaTimes,
   FaExternalLinkAlt,
@@ -36,11 +35,16 @@ import {
   FaCog,
   FaBookmark,
   FaCopy,
+  FaCheck,
   FaTable,
   FaGoogleDrive,
   FaClock,
-  FaPlay,
 } from "react-icons/fa";
+import BookmarkRow from "../components/BookmarkRow";
+import MarkdownEditor, {
+  type MarkdownEditorTab,
+} from "../components/MarkdownEditor";
+import { copyTextToClipboard } from "../utils/clipboard";
 
 const LazyDriveSyncWidget = lazy(
   () => import("../components/DriveSyncWidget")
@@ -175,6 +179,10 @@ function safeTimestampToSeconds(timestampStr: string): number {
   return Number.isFinite(num) ? num : 0;
 }
 
+function normalizeDescription(raw: string): string {
+  return raw.trim() ? raw.trimEnd() : "";
+}
+
 /**
  * Light-dismiss fallback for browsers without native <dialog closedby="any"> support.
  */
@@ -300,15 +308,37 @@ const SidePanel: React.FC = () => {
   const videoUrlInputRef = useRef<HTMLInputElement>(null);
   const timestampInputRef = useRef<HTMLInputElement>(null);
 
-  // Edit Dialog State
+  // Edit Bottom Sheet State
   const [editingTimestamp, setEditingTimestamp] = useState<{
     videoId: string;
     videoTitle: string;
     timestamp: Timestamp;
   } | null>(null);
+  const [renderedEditTarget, setRenderedEditTarget] = useState<{
+    videoId: string;
+    videoTitle: string;
+    timestamp: Timestamp;
+  } | null>(null);
   const [editDescription, setEditDescription] = useState<string>("");
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editTab, setEditTab] = useState<MarkdownEditorTab>("write");
+  const [currentDescTab, setCurrentDescTab] =
+    useState<MarkdownEditorTab>("write");
+  const [addDescTab, setAddDescTab] = useState<MarkdownEditorTab>("write");
+  const [editCopyState, setEditCopyState] = useState<"idle" | "copied">("idle");
+  const [editCopyAnnouncement, setEditCopyAnnouncement] = useState<string>("");
+  const editCopyTimerRef = useRef<number | null>(null);
+  const editCopySeqRef = useRef<number>(0);
   const editDialogRef = useRef<HTMLDialogElement>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    return () => {
+      if (editCopyTimerRef.current !== null) {
+        window.clearTimeout(editCopyTimerRef.current);
+      }
+    };
+  }, []);
 
   // Delete Confirmation Dialog State
   const [confirmTarget, setConfirmTarget] = useState<ConfirmTarget | null>(
@@ -497,6 +527,7 @@ const SidePanel: React.FC = () => {
     setCustomTitle("");
     setTimestamp("");
     setDescription("");
+    setAddDescTab("write");
     setFormErrors({});
   };
 
@@ -511,6 +542,7 @@ const SidePanel: React.FC = () => {
     setCustomTitle("");
     setTimestamp("");
     setDescription("");
+    setAddDescTab("write");
     setFormErrors({});
     setShowAddForm(true);
     requestAnimationFrame(() => {
@@ -658,12 +690,13 @@ const SidePanel: React.FC = () => {
       await addTimestampSync(
         {
           timestamp: formattedTs,
-          description: descInput.trim(),
+          description: normalizeDescription(descInput),
         },
         targetVideoId,
         targetTitle
       );
       toast.success("Bookmark added to current video!");
+      setCurrentDescTab("write");
       setCurrentDraft((prev) =>
         prev?.videoId === targetVideoId &&
         prev.timestamp === tsInput &&
@@ -729,7 +762,7 @@ const SidePanel: React.FC = () => {
       await addTimestampSync(
         {
           timestamp: formattedTs,
-          description: description.trim(),
+          description: normalizeDescription(description),
         },
         id,
         title
@@ -769,32 +802,77 @@ const SidePanel: React.FC = () => {
     }
   };
 
+  const announceEditCopy = (msg: string) => {
+    editCopySeqRef.current += 1;
+    setEditCopyAnnouncement(editCopySeqRef.current % 2 === 1 ? msg : `${msg}\u00A0`);
+  };
+
   const openEditModal = (video: Video, ts: Timestamp) => {
-    setEditingTimestamp({
+    const target = {
       videoId: video.id,
       videoTitle: video.title,
       timestamp: ts,
-    });
+    };
+    setEditingTimestamp(target);
+    setRenderedEditTarget(target);
     setEditDescription(ts.description);
+    setEditError(null);
+    setEditTab("write");
+    setEditCopyState("idle");
+    setEditCopyAnnouncement("");
+  };
+
+  const closeEditSheet = () => {
+    setEditingTimestamp(null);
+    setEditError(null);
+    setEditCopyState("idle");
+    setEditCopyAnnouncement("");
+  };
+
+  const saveEdit = async () => {
+    if (!editingTimestamp || submitting) return;
+
+    try {
+      setSubmitting(true);
+      setEditError(null);
+      await editDescriptionSync(editingTimestamp.videoId, {
+        timestamp: editingTimestamp.timestamp.timestamp,
+        description: normalizeDescription(editDescription),
+      });
+      toast.success("Description updated!");
+      closeEditSheet();
+      await loadVideos(false);
+    } catch (err: any) {
+      setEditError(
+        "Failed to update description: " + (err?.message || "Unknown error")
+      );
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingTimestamp) return;
+    await saveEdit();
+  };
 
+  const handleCopyEditDescription = async () => {
+    if (!editDescription.trim()) return;
     try {
-      setSubmitting(true);
-      await editDescriptionSync(editingTimestamp.videoId, {
-        timestamp: editingTimestamp.timestamp.timestamp,
-        description: editDescription.trim(),
-      });
-      toast.success("Description updated!");
-      setEditingTimestamp(null);
-      await loadVideos(false);
-    } catch (err: any) {
-      toast.error("Failed to update description: " + err.message);
-    } finally {
-      setSubmitting(false);
+      await copyTextToClipboard(editDescription);
+      if (editCopyTimerRef.current !== null) {
+        window.clearTimeout(editCopyTimerRef.current);
+      }
+      setEditError(null);
+      setEditCopyState("copied");
+      announceEditCopy("Copied markdown description.");
+      editCopyTimerRef.current = window.setTimeout(() => {
+        setEditCopyState("idle");
+        editCopyTimerRef.current = null;
+      }, 1800);
+    } catch {
+      setEditError("Failed to copy description.");
+      announceEditCopy("Failed to copy description.");
     }
   };
 
@@ -1074,14 +1152,16 @@ const SidePanel: React.FC = () => {
 
                   <div className="form-group">
                     <label htmlFor="currentDescription">Description</label>
-                    <textarea
+                    <MarkdownEditor
                       id="currentDescription"
                       name="currentDescription"
-                      rows={2}
-                      placeholder="Note for this timestamp..."
+                      rows={3}
+                      placeholder="Write a note (supports Markdown)..."
                       value={currentDescription}
-                      onChange={(e) => {
-                        const value = e.target.value;
+                      activeTab={currentDescTab}
+                      onTabChange={setCurrentDescTab}
+                      compactPreview
+                      onChange={(value) => {
                         updateCurrentDraft(activeTabInfo.videoId, (prev) => ({
                           ...prev,
                           description: value,
@@ -1128,67 +1208,32 @@ const SidePanel: React.FC = () => {
                       role="list"
                     >
                       {currentVideoSortedTimestamps.map((ts) => (
-                        <li key={ts.timestamp} className="timestamp-item">
-                          <div className="timestamp-content">
-                            <button
-                              type="button"
-                              className="timestamp-link"
-                              aria-label={`Seek video to ${ts.timestamp}`}
-                              onClick={() =>
-                                handleSeekCurrentVideo(
-                                  activeTabInfo.videoId,
-                                  ts.timestamp
-                                )
-                              }
-                            >
-                              <FaPlay
-                                className="ext-link-icon"
-                                aria-hidden="true"
-                              />
-                              <span>{ts.timestamp}</span>
-                            </button>
-                            <p
-                              className="timestamp-desc"
-                              title={ts.description || undefined}
-                            >
-                              {ts.description ? (
-                                ts.description
-                              ) : (
-                                <span className="new-timestamp-span">
-                                  No description
-                                </span>
-                              )}
-                            </p>
-                          </div>
-                          <div className="timestamp-actions">
-                            <button
-                              type="button"
-                              className="icon-btn edit-ts-btn"
-                              aria-label={`Edit description for ${ts.timestamp}`}
-                              onClick={() =>
-                                currentVideo && openEditModal(currentVideo, ts)
-                              }
-                            >
-                              <FaEdit aria-hidden="true" />
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-btn delete-ts-btn"
-                              aria-label={`Delete bookmark at ${ts.timestamp}`}
-                              onClick={() =>
-                                setConfirmTarget({
-                                  kind: "timestamp",
-                                  videoId: activeTabInfo.videoId,
-                                  title:
-                                    currentVideo?.title || activeTabInfo.title,
-                                  timestamp: ts.timestamp,
-                                })
-                              }
-                            >
-                              <FaTrash aria-hidden="true" />
-                            </button>
-                          </div>
-                        </li>
+                        <BookmarkRow
+                          key={`${activeTabInfo.videoId}:${ts.timestamp}`}
+                          timestamp={ts}
+                          videoTitle={
+                            currentVideo?.title || activeTabInfo.title
+                          }
+                          actionKind="seek"
+                          onActivateTimestamp={() =>
+                            handleSeekCurrentVideo(
+                              activeTabInfo.videoId,
+                              ts.timestamp
+                            )
+                          }
+                          onEdit={() =>
+                            currentVideo && openEditModal(currentVideo, ts)
+                          }
+                          onDelete={() =>
+                            setConfirmTarget({
+                              kind: "timestamp",
+                              videoId: activeTabInfo.videoId,
+                              title:
+                                currentVideo?.title || activeTabInfo.title,
+                              timestamp: ts.timestamp,
+                            })
+                          }
+                        />
                       ))}
                     </ul>
                   )}
@@ -1335,13 +1380,16 @@ const SidePanel: React.FC = () => {
 
                 <div className="form-group">
                   <label htmlFor="description">Description</label>
-                  <textarea
+                  <MarkdownEditor
                     id="description"
                     name="description"
                     rows={3}
-                    placeholder="What happens at this timestamp?"
+                    placeholder="What happens at this timestamp? (supports Markdown)"
                     value={description}
-                    onChange={(e) => setDescription(e.target.value)}
+                    activeTab={addDescTab}
+                    onTabChange={setAddDescTab}
+                    compactPreview
+                    onChange={setDescription}
                   />
                 </div>
 
@@ -1501,67 +1549,24 @@ const SidePanel: React.FC = () => {
                           ) : (
                             <ul className="timestamps-list" role="list">
                               {sortedTimestamps.map((ts) => (
-                                <li
-                                  key={ts.timestamp}
-                                  className="timestamp-item"
-                                >
-                                  <div className="timestamp-content">
-                                    <button
-                                      type="button"
-                                      className="timestamp-link"
-                                      aria-label={`Open ${video.title} at ${ts.timestamp} in a new tab`}
-                                      onClick={() =>
-                                        handlePlayTimestamp(
-                                          video.id,
-                                          ts.timestamp
-                                        )
-                                      }
-                                    >
-                                      <span>{ts.timestamp}</span>
-                                      <FaExternalLinkAlt
-                                        className="ext-link-icon"
-                                        aria-hidden="true"
-                                      />
-                                    </button>
-                                    <p
-                                      className="timestamp-desc"
-                                      title={ts.description || undefined}
-                                    >
-                                      {ts.description ? (
-                                        ts.description
-                                      ) : (
-                                        <span className="new-timestamp-span">
-                                          No description
-                                        </span>
-                                      )}
-                                    </p>
-                                  </div>
-                                  <div className="timestamp-actions">
-                                    <button
-                                      type="button"
-                                      className="icon-btn edit-ts-btn"
-                                      aria-label={`Edit description for ${ts.timestamp}`}
-                                      onClick={() => openEditModal(video, ts)}
-                                    >
-                                      <FaEdit aria-hidden="true" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="icon-btn delete-ts-btn"
-                                      aria-label={`Delete bookmark at ${ts.timestamp}`}
-                                      onClick={() =>
-                                        setConfirmTarget({
-                                          kind: "timestamp",
-                                          videoId: video.id,
-                                          title: video.title,
-                                          timestamp: ts.timestamp,
-                                        })
-                                      }
-                                    >
-                                      <FaTrash aria-hidden="true" />
-                                    </button>
-                                  </div>
-                                </li>
+                                <BookmarkRow
+                                  key={`${video.id}:${ts.timestamp}`}
+                                  timestamp={ts}
+                                  videoTitle={video.title}
+                                  actionKind="open"
+                                  onActivateTimestamp={() =>
+                                    handlePlayTimestamp(video.id, ts.timestamp)
+                                  }
+                                  onEdit={() => openEditModal(video, ts)}
+                                  onDelete={() =>
+                                    setConfirmTarget({
+                                      kind: "timestamp",
+                                      videoId: video.id,
+                                      title: video.title,
+                                      timestamp: ts.timestamp,
+                                    })
+                                  }
+                                />
                               ))}
                             </ul>
                           )}
@@ -1648,57 +1653,102 @@ const SidePanel: React.FC = () => {
         </DriveSyncErrorBoundary>
       )}
 
-      {/* Native Edit Description Modal Dialog */}
+      {/* Native Full-Width Bottom Sheet for Markdown Description Editing & Preview */}
       <dialog
         ref={editDialogRef}
-        className="sp-dialog edit-modal"
+        className="sp-bottom-sheet"
         aria-labelledby="edit-dialog-title"
         {...({ closedby: "any" } as any)}
         onClose={() => {
           if (editDialogRef.current) {
             editDialogRef.current.returnValue = "";
           }
-          setEditingTimestamp(null);
+          closeEditSheet();
         }}
       >
-        {editingTimestamp && (
-          <form className="dialog-body" onSubmit={handleSaveEdit}>
-            <div className="dialog-header">
-              <h1 id="edit-dialog-title">Edit Bookmark</h1>
-              <button
-                type="button"
-                className="icon-btn dialog-close-btn"
-                aria-label="Close edit dialog"
-                onClick={() => setEditingTimestamp(null)}
-              >
-                <FaTimes aria-hidden="true" />
-              </button>
+        {(editingTimestamp ?? renderedEditTarget) && (
+          <form className="bottom-sheet-form" onSubmit={handleSaveEdit}>
+            <div className="bottom-sheet-handle" aria-hidden="true" />
+            <div className="bottom-sheet-header">
+              <div className="bottom-sheet-title-wrap">
+                <h1 id="edit-dialog-title">Edit Bookmark</h1>
+                <div className="dialog-meta">
+                  <span className="dialog-timestamp-pill">
+                    {(editingTimestamp ?? renderedEditTarget)!.timestamp.timestamp}
+                  </span>
+                  <span className="dialog-video-name">
+                    {(editingTimestamp ?? renderedEditTarget)!.videoTitle}
+                  </span>
+                </div>
+              </div>
+              <div className="bottom-sheet-header-actions">
+                <button
+                  type="button"
+                  className="icon-btn copy-ts-btn"
+                  disabled={!editDescription.trim()}
+                  data-copied={editCopyState === "copied" ? "" : undefined}
+                  aria-label="Copy markdown description"
+                  title="Copy markdown description"
+                  onClick={handleCopyEditDescription}
+                >
+                  {editCopyState === "copied" ? (
+                    <FaCheck aria-hidden="true" />
+                  ) : (
+                    <FaCopy aria-hidden="true" />
+                  )}
+                </button>
+                <span
+                  className="visually-hidden"
+                  role="status"
+                  aria-live="polite"
+                >
+                  {editCopyAnnouncement}
+                </span>
+                <button
+                  type="button"
+                  className="icon-btn dialog-close-btn"
+                  aria-label="Close edit sheet"
+                  onClick={closeEditSheet}
+                >
+                  <FaTimes aria-hidden="true" />
+                </button>
+              </div>
             </div>
-            <p className="dialog-meta">
-              <span className="dialog-timestamp-pill">
-                {editingTimestamp.timestamp.timestamp}
-              </span>
-              <span className="dialog-video-name">
-                {editingTimestamp.videoTitle}
-              </span>
-            </p>
-            <div className="form-group">
-              <label htmlFor="edit-description-input">Description</label>
-              <textarea
-                ref={editTextareaRef}
+
+            <div className="bottom-sheet-body">
+              {editError && (
+                <p className="bottom-sheet-error" role="alert">
+                  {editError}
+                </p>
+              )}
+              <MarkdownEditor
                 id="edit-description-input"
                 name="editDescription"
-                rows={4}
                 value={editDescription}
-                onChange={(e) => setEditDescription(e.target.value)}
-                placeholder="Write a note for this timestamp..."
+                onChange={(val) => {
+                  setEditDescription(val);
+                  if (editError) setEditError(null);
+                }}
+                activeTab={editTab}
+                onTabChange={setEditTab}
+                textareaRef={editTextareaRef}
+                fillHeight
+                ariaLabel="Bookmark description in Markdown"
+                placeholder="Write notes using Markdown (# heading, **bold**, lists, `code`, tables, links)..."
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                    e.preventDefault();
+                    void saveEdit();
+                  }
+                }}
               />
             </div>
-            <div className="modal-actions">
+
+            <div className="bottom-sheet-footer">
               <button
                 type="button"
                 className="btn-secondary"
-                onClick={() => setEditingTimestamp(null)}
+                onClick={closeEditSheet}
               >
                 Cancel
               </button>

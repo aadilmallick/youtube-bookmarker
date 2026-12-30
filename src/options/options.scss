@@ -307,7 +307,8 @@ code {
 
 /* Buttons */
 .btn-primary,
-.btn-secondary {
+.btn-secondary,
+.btn-danger {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -344,6 +345,16 @@ code {
 
   &:hover:not(:disabled) {
     background-color: #484850;
+    color: #ffffff;
+  }
+}
+
+.btn-danger {
+  background-color: var(--sp-danger);
+  color: #ffffff;
+
+  &:hover:not(:disabled) {
+    background-color: #d93838;
     color: #ffffff;
   }
 }
@@ -572,8 +583,4 @@ dialog.sp-dialog::backdrop {
   button {
     flex: 1;
   }
-}
-
-drive-sync {
-  color-scheme: light;
 }

@@ -4,7 +4,8 @@
   "description": "react chrome extension template",
   "scripts": {
     "start": "webpack --watch --progress --config webpack.dev.js",
-    "build": "webpack --progress --config webpack.prod.js"
+    "build": "webpack --progress --config webpack.prod.js",
+    "test": "node tests/run.mjs"
   },
   "author": "",
   "devDependencies": {
@@ -31,6 +32,7 @@
   },
   "dependencies": {
     "drive-sync-protocol": "file:vendor/drive-sync-protocol-0.8.0.tgz",
+    "markdown-to-jsx": "^9.12.2",
     "react-icons": "^4.10.1",
     "react-toastify": "^9.1.3"
   }

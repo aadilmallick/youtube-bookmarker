@@ -2,12 +2,26 @@ import {
   AuthRequiredError,
   ConcurrentWriteError,
   DRIVE_FILE_SCOPE,
+  DriveManifestSchema,
   DriveRestClient,
   FolderUnavailableError,
+  MAX_MANIFEST,
+  PersonalFolderMissingError,
+  SnapshotUnavailableError,
+  SyncConflictError,
+  WriteAccessError,
   createDriveSync,
+  packSnapshot,
+  unpackSnapshot,
+  parseDriveFolderId,
+  sha256Hex,
+  type ConflictContext,
+  type ConflictResolution,
+  type DriveManifest,
   type DriveSession,
   type DriveSyncEngine,
   type Schema,
+  type SnapshotHistoryEntry,
   type StorageAdapter,
   type SyncStatus,
 } from "drive-sync-protocol";
@@ -16,6 +30,21 @@ import {
   getBookmarksSnapshot,
   replaceBookmarksIfUnchanged,
 } from "./storage";
+
+export {
+  AuthRequiredError,
+  ConcurrentWriteError,
+  FolderUnavailableError,
+  PersonalFolderMissingError,
+  SnapshotUnavailableError,
+  SyncConflictError,
+  WriteAccessError,
+  parseDriveFolderId,
+  type ConflictContext,
+  type ConflictResolution,
+  type DriveManifest,
+  type SnapshotHistoryEntry,
+};
 
 declare const __GOOGLE_CLIENT_ID__: string | undefined;
 declare const __GOOGLE_PICKER_API_KEY__: string | undefined;
@@ -859,13 +888,961 @@ export async function repairInterruptedFirstBackup(
   await engine.push();
 }
 
-export { FolderUnavailableError };
+export const DRIVE_PREFS_STORAGE_KEY = "driveSyncPrefs";
+export const DEFAULT_MAX_BACKUPS = 10;
+export const MIN_MAX_BACKUPS = 1;
+export const MAX_MAX_BACKUPS = 100;
+export const DEFAULT_AUTO_SYNC_INTERVAL_MIN = 15;
+export const MIN_AUTO_SYNC_INTERVAL_MIN = 5;
+export const MAX_AUTO_SYNC_INTERVAL_MIN = 300;
+
+export interface DriveSyncPrefs {
+  maxBackups: number;
+  overwriteLatest: boolean;
+  linkedFolderId: string | null;
+  linkedFolderName: string | null;
+  autoSyncEnabled: boolean;
+  autoSyncIntervalMin: number;
+}
+
+export const DEFAULT_DRIVE_SYNC_PREFS: DriveSyncPrefs = {
+  maxBackups: DEFAULT_MAX_BACKUPS,
+  overwriteLatest: false,
+  linkedFolderId: null,
+  linkedFolderName: null,
+  autoSyncEnabled: false,
+  autoSyncIntervalMin: DEFAULT_AUTO_SYNC_INTERVAL_MIN,
+};
+
+function clampInt(
+  value: unknown,
+  min: number,
+  max: number,
+  fallback: number
+): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return fallback;
+  }
+  const truncated = Math.trunc(value);
+  return Math.max(min, Math.min(max, truncated));
+}
+
+export function normalizeDriveSyncPrefs(raw: unknown): DriveSyncPrefs {
+  const obj =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+
+  return {
+    maxBackups: clampInt(
+      obj.maxBackups,
+      MIN_MAX_BACKUPS,
+      MAX_MAX_BACKUPS,
+      DEFAULT_MAX_BACKUPS
+    ),
+    overwriteLatest: obj.overwriteLatest === true,
+    linkedFolderId:
+      typeof obj.linkedFolderId === "string" && obj.linkedFolderId.trim()
+        ? obj.linkedFolderId.trim()
+        : null,
+    linkedFolderName:
+      typeof obj.linkedFolderName === "string" && obj.linkedFolderName.trim()
+        ? obj.linkedFolderName.trim()
+        : null,
+    autoSyncEnabled: obj.autoSyncEnabled === true,
+    autoSyncIntervalMin: clampInt(
+      obj.autoSyncIntervalMin,
+      MIN_AUTO_SYNC_INTERVAL_MIN,
+      MAX_AUTO_SYNC_INTERVAL_MIN,
+      DEFAULT_AUTO_SYNC_INTERVAL_MIN
+    ),
+  };
+}
+
+let fallbackDriveSyncLockQueue: Promise<unknown> = Promise.resolve();
+
+async function withDriveSyncLock<T>(
+  lockName: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  if (
+    typeof navigator !== "undefined" &&
+    navigator.locks &&
+    typeof navigator.locks.request === "function"
+  ) {
+    return navigator.locks.request(lockName, fn);
+  }
+  const next = fallbackDriveSyncLockQueue.then(fn, fn);
+  fallbackDriveSyncLockQueue = next.catch(() => {});
+  return next;
+}
+
+export async function getDriveSyncPrefs(): Promise<DriveSyncPrefs> {
+  if (typeof chrome !== "undefined" && chrome.storage?.local) {
+    return new Promise((resolve) => {
+      chrome.storage.local.get([DRIVE_PREFS_STORAGE_KEY], (result) => {
+        if (chrome.runtime?.lastError) {
+          resolve({ ...DEFAULT_DRIVE_SYNC_PREFS });
+          return;
+        }
+        resolve(normalizeDriveSyncPrefs(result?.[DRIVE_PREFS_STORAGE_KEY]));
+      });
+    });
+  }
+  try {
+    const raw =
+      typeof localStorage !== "undefined"
+        ? localStorage.getItem(DRIVE_PREFS_STORAGE_KEY)
+        : null;
+    return normalizeDriveSyncPrefs(raw ? JSON.parse(raw) : null);
+  } catch {
+    return { ...DEFAULT_DRIVE_SYNC_PREFS };
+  }
+}
+
+export async function saveDriveSyncPrefs(
+  patch: Partial<DriveSyncPrefs>
+): Promise<DriveSyncPrefs> {
+  return withDriveSyncLock("youtube-bookmarker:drive-sync-prefs", async () => {
+    const current = await getDriveSyncPrefs();
+    const next = normalizeDriveSyncPrefs({ ...current, ...patch });
+
+    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+      await new Promise<void>((resolve, reject) => {
+        chrome.storage.local.set({ [DRIVE_PREFS_STORAGE_KEY]: next }, () => {
+          if (chrome.runtime?.lastError) {
+            reject(new Error(chrome.runtime.lastError.message));
+            return;
+          }
+          resolve();
+        });
+      });
+    } else if (typeof localStorage !== "undefined") {
+      localStorage.setItem(DRIVE_PREFS_STORAGE_KEY, JSON.stringify(next));
+    }
+
+    return next;
+  });
+}
+
+export function subscribeDriveSyncPrefs(
+  callback: (prefs: DriveSyncPrefs) => void
+): () => void {
+  if (typeof chrome === "undefined" || !chrome.storage?.onChanged) {
+    return () => {};
+  }
+  const listener = (
+    changes: { [key: string]: chrome.storage.StorageChange },
+    areaName: string
+  ) => {
+    if (areaName === "local" && changes[DRIVE_PREFS_STORAGE_KEY]) {
+      callback(normalizeDriveSyncPrefs(changes[DRIVE_PREFS_STORAGE_KEY].newValue));
+    }
+  };
+  chrome.storage.onChanged.addListener(listener);
+  return () => {
+    chrome.storage.onChanged.removeListener(listener);
+  };
+}
+
+export async function hasActiveDriveSession(): Promise<boolean> {
+  return (await getActiveSessionAccessToken()) !== null;
+}
+
+export type DriveRemoteState = Awaited<
+  ReturnType<DriveSyncEngine<Video[]>["fetchManifest"]>
+>;
+
+interface LocalDriveBaseline {
+  historical?: boolean;
+  personalId?: string;
+  accountId?: string;
+  folderId: string;
+  fileId: string;
+  rev: number;
+  checksum: string;
+  local: string;
+  deviceId: string;
+}
+
+function getDriveMetaKey(engine: {
+  clientId: string;
+  appName: string;
+}): string {
+  return (
+    "__drive_sync__:" +
+    JSON.stringify([engine.clientId, engine.appName, DRIVE_FOLDER_NAME])
+  );
+}
+
+/**
+ * Build the updated manifest and evicted list when replacing the latest snapshot.
+ * The new head supersedes history[0], and any entries beyond maxBackups are evicted.
+ */
+export function buildOverwriteManifestPlan(params: {
+  manifest: DriveManifest;
+  newHead: SnapshotHistoryEntry;
+  maxBackups: number;
+}): { nextManifest: DriveManifest; evicted: SnapshotHistoryEntry[] } {
+  const { manifest, newHead, maxBackups } = params;
+  const clampedLimit = clampInt(
+    maxBackups,
+    MIN_MAX_BACKUPS,
+    MAX_MAX_BACKUPS,
+    DEFAULT_MAX_BACKUPS
+  );
+  const replacedHead = manifest.history[0];
+  const combined = [newHead, ...manifest.history.slice(1)];
+  const keptHistory = combined.slice(0, clampedLimit);
+  const evicted = [
+    ...(replacedHead ? [replacedHead] : []),
+    ...combined.slice(clampedLimit),
+  ];
+  const isV2 = manifest.protocolVersion === "2.0";
+
+  const nextManifest = DriveManifestSchema.parse({
+    ...manifest,
+    protocolVersion: isV2 ? "2.0" : "1.0",
+    ...(isV2 ? { blobs: {} } : {}),
+    rev: newHead.rev,
+    updatedAt: newHead.createdAt,
+    deviceId: newHead.deviceId,
+    latestSnapshotId: newHead.fileId,
+    checksum: newHead.checksum,
+    history: keptHistory,
+  });
+
+  return { nextManifest, evicted };
+}
+
+/**
+ * Build the updated manifest and evicted list when deleting one or more older
+ * (non-latest) backup entries from history.
+ */
+export function buildPrunedManifestPlan(params: {
+  manifest: DriveManifest;
+  removeFileIds: Set<string>;
+}): { nextManifest: DriveManifest; evicted: SnapshotHistoryEntry[] } {
+  const { manifest, removeFileIds } = params;
+  const latestId = manifest.latestSnapshotId ?? manifest.history[0]?.fileId;
+  if (latestId && removeFileIds.has(latestId)) {
+    throw new Error(
+      "Cannot delete the latest version; use Overwrite latest to replace it."
+    );
+  }
+
+  const keptHistory: SnapshotHistoryEntry[] = [];
+  const evicted: SnapshotHistoryEntry[] = [];
+  for (const entry of manifest.history) {
+    if (removeFileIds.has(entry.fileId)) {
+      evicted.push(entry);
+    } else {
+      keptHistory.push(entry);
+    }
+  }
+
+  const nextManifest = DriveManifestSchema.parse({
+    ...manifest,
+    history: keptHistory,
+  });
+
+  return { nextManifest, evicted };
+}
+
+export interface DriveMutationClientLike {
+  findFileInFolder(
+    folderId: string,
+    fileName: string
+  ): Promise<{ id: string; mimeType?: string } | null>;
+  readJson<T>(
+    id: string
+  ): Promise<{ data: T; etag: string | null; hash: string }>;
+  uploadFile(params: {
+    folderId: string;
+    fileName: string;
+    mimeType: string;
+    content: string | Uint8Array;
+    existingFileId?: string;
+    etag?: string | null;
+    snapshotHash?: string;
+  }): Promise<{ id: string; name: string; sha256Checksum?: string }>;
+  trashSnapshot(folderId: string, entry: SnapshotHistoryEntry): Promise<void>;
+  downloadBinary(id: string, limit?: number): Promise<Uint8Array>;
+  checkSnapshot?(parent: string, id: string): Promise<void>;
+}
+
+export interface OverwriteDriveDeps {
+  getAccessToken?: () => Promise<string | null>;
+  createClient?: (
+    getToken: () => Promise<string>,
+    onUnauthorized?: () => void
+  ) => DriveMutationClientLike;
+  getMeta?: (key: string) => Promise<string | null>;
+  setMeta?: (key: string, value: string) => Promise<void>;
+  exportBookmarks?: () => Promise<Video[]>;
+  exportBookmarksSnapshot?: () => Promise<{
+    videos: Video[];
+    revision: number;
+    json: string;
+  }>;
+  importBookmarksIfUnchanged?: (
+    videos: Video[],
+    expectedRevision: number,
+    expectedJson?: string
+  ) => Promise<boolean>;
+  withLock?: <T>(lockName: string, fn: () => Promise<T>) => Promise<T>;
+  now?: () => Date;
+}
+
+export interface OverwriteBackupOptions {
+  engine: DriveSyncEngine<Video[]>;
+  maxBackups: number;
+  expectedFolderId?: string;
+  auto?: boolean;
+  force?: boolean;
+  onConflict?: (
+    context: ConflictContext
+  ) => ConflictResolution | Promise<ConflictResolution>;
+  onStatusChange?: (status: SyncStatus) => void;
+  onCleanupError?: (error: unknown, fileId: string) => void;
+  _deps?: OverwriteDriveDeps;
+}
+
+export interface OverwriteBackupResult {
+  manifest: DriveManifest;
+  unchanged?: boolean;
+  cancelled?: boolean;
+  restoredRemote?: boolean;
+  replacedRev: number | null;
+  trashedCount: number;
+  cleanupErrors: number;
+}
+
+function generateDeviceId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `device-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function triggerZipDownload(blob: Blob, filename: string): void {
+  if (typeof document === "undefined" || typeof URL?.createObjectURL !== "function") {
+    return;
+  }
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30_000);
+}
+
+function parseBaseline(raw: string | null): LocalDriveBaseline | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<LocalDriveBaseline>;
+    if (
+      typeof parsed?.folderId === "string" &&
+      typeof parsed?.rev === "number" &&
+      typeof parsed?.fileId === "string" &&
+      typeof parsed?.checksum === "string" &&
+      typeof parsed?.local === "string"
+    ) {
+      return {
+        historical: parsed.historical,
+        personalId: parsed.personalId,
+        accountId: parsed.accountId,
+        folderId: parsed.folderId,
+        fileId: parsed.fileId,
+        rev: parsed.rev,
+        checksum: parsed.checksum,
+        local: parsed.local,
+        deviceId:
+          typeof parsed.deviceId === "string" && parsed.deviceId
+            ? parsed.deviceId
+            : generateDeviceId(),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyAndPatchManifest(params: {
+  client: DriveMutationClientLike;
+  folderId: string;
+  manifestFileId: string;
+  expectedManifestHash?: string;
+  nextManifest: DriveManifest;
+}): Promise<void> {
+  const { client, folderId, manifestFileId, expectedManifestHash, nextManifest } =
+    params;
+  const content = JSON.stringify(nextManifest);
+  if (new TextEncoder().encode(content).length > MAX_MANIFEST) {
+    throw new Error("Manifest too large");
+  }
+
+  const currentFile = await client.findFileInFolder(folderId, "manifest.json");
+  if (!currentFile || currentFile.id !== manifestFileId) {
+    throw new ConcurrentWriteError(
+      "Remote manifest changed during sync. Refresh and retry."
+    );
+  }
+  if (currentFile.mimeType && currentFile.mimeType !== "application/json") {
+    throw new Error("Unexpected manifest file type");
+  }
+
+  const currentRead = await client.readJson<unknown>(currentFile.id);
+  if (expectedManifestHash && currentRead.hash !== expectedManifestHash) {
+    throw new ConcurrentWriteError(
+      "Remote manifest changed during sync. Refresh and retry."
+    );
+  }
+
+  const saved = await client.uploadFile({
+    folderId,
+    fileName: "manifest.json",
+    mimeType: "application/json",
+    content,
+    existingFileId: manifestFileId,
+    etag: currentRead.etag,
+  });
+
+  const readBackFile = await client.findFileInFolder(folderId, "manifest.json");
+  if (!readBackFile || readBackFile.id !== saved.id || saved.id !== manifestFileId) {
+    throw new ConcurrentWriteError();
+  }
+  const readBack = await client.readJson<unknown>(readBackFile.id);
+  const parsedReadBack = DriveManifestSchema.parse(readBack.data);
+  if (JSON.stringify(parsedReadBack) !== JSON.stringify(nextManifest)) {
+    throw new ConcurrentWriteError();
+  }
+}
+
+async function trashEvictedSnapshots(
+  client: DriveMutationClientLike,
+  folderId: string,
+  evicted: SnapshotHistoryEntry[],
+  onCleanupError?: (error: unknown, fileId: string) => void
+): Promise<{ trashedCount: number; cleanupErrors: number }> {
+  let trashedCount = 0;
+  let cleanupErrors = 0;
+  for (const old of evicted) {
+    try {
+      await client.trashSnapshot(folderId, old);
+      trashedCount += 1;
+    } catch (err) {
+      cleanupErrors += 1;
+      onCleanupError?.(err, old.fileId);
+    }
+  }
+  return { trashedCount, cleanupErrors };
+}
+
+function createLiveDriveClient(params: {
+  engine: DriveSyncEngine<Video[]>;
+  getAccessToken: () => Promise<string | null>;
+  createClient?: (
+    getToken: () => Promise<string>,
+    onUnauthorized?: () => void
+  ) => DriveMutationClientLike;
+}): { client: DriveMutationClientLike; getLiveAccessToken: () => Promise<string> } {
+  const { engine, getAccessToken, createClient } = params;
+  const expectedAccountId = engine.accountId;
+
+  const getLiveAccessToken = async (): Promise<string> => {
+    if (!engine.isAuthenticated()) {
+      throw new AuthRequiredError();
+    }
+    const token = await getAccessToken();
+    if (!token) {
+      throw new AuthRequiredError();
+    }
+    if (expectedAccountId && engine.accountId !== expectedAccountId) {
+      throw new AuthRequiredError();
+    }
+    return token;
+  };
+
+  const onUnauthorized = () => {
+    void engine.disconnect(false);
+  };
+
+  const client = createClient
+    ? createClient(getLiveAccessToken, onUnauthorized)
+    : new DriveRestClient(getLiveAccessToken, onUnauthorized);
+
+  return { client, getLiveAccessToken };
+}
+
+/**
+ * Upload a new deterministic snapshot ZIP, atomically patch manifest.json so it replaces
+ * the previous latest version (and trims history to maxBackups), verify the manifest read-back,
+ * update local baseline metadata, and only then move replaced/evicted ZIP(s) to Drive Trash.
+ * Never deletes the current snapshot before the replacement is committed and verified.
+ */
+export async function overwriteLatestBackup(
+  options: OverwriteBackupOptions
+): Promise<OverwriteBackupResult> {
+  const {
+    engine,
+    maxBackups,
+    expectedFolderId,
+    auto = false,
+    force = false,
+    onConflict,
+    onStatusChange,
+    onCleanupError,
+    _deps,
+  } = options;
+
+  const adapter = createChromeBookmarksAdapter();
+  const getAccessToken = _deps?.getAccessToken ?? getActiveSessionAccessToken;
+  const getMeta =
+    _deps?.getMeta ?? ((key: string) => adapter.getMeta!(key));
+  const setMeta =
+    _deps?.setMeta ?? ((key: string, value: string) => adapter.setMeta!(key, value));
+  const exportSnapshot =
+    _deps?.exportBookmarksSnapshot ??
+    (_deps?.exportBookmarks
+      ? async () => {
+          const videos = parseBookmarksPayload(await _deps.exportBookmarks!());
+          return { videos, revision: 0, json: JSON.stringify(videos) };
+        }
+      : async () => {
+          const { videos, revision } = await getBookmarksSnapshot();
+          return {
+            videos: parseBookmarksPayload(videos),
+            revision,
+            json: JSON.stringify(videos),
+          };
+        });
+  const importIfUnchanged =
+    _deps?.importBookmarksIfUnchanged ?? replaceBookmarksIfUnchanged;
+  const lockFn = _deps?.withLock ?? withDriveSyncLock;
+  const nowFn = _deps?.now ?? (() => new Date());
+  const metaKey = getDriveMetaKey(engine);
+
+  type LockOutcome =
+    | { delegate: "push" }
+    | { delegate: "none"; result: OverwriteBackupResult };
+
+  const outcome: LockOutcome = await lockFn(metaKey, async () => {
+    try {
+      const { client, getLiveAccessToken } = createLiveDriveClient({
+        engine,
+        getAccessToken,
+        createClient: _deps?.createClient,
+      });
+      await getLiveAccessToken();
+
+      onStatusChange?.("checking");
+      const base = parseBaseline(await getMeta(metaKey));
+      const deviceId = base?.deviceId ?? generateDeviceId();
+      const remote = await engine.fetchManifest();
+      const { manifest, folderId, manifestFileId } = remote;
+
+      if (expectedFolderId && folderId !== expectedFolderId) {
+        throw new Error(
+          "Drive folder changed. Check the destination before syncing."
+        );
+      }
+
+      if (!auto && !remote.canWrite) {
+        throw new WriteAccessError(remote.writeError);
+      }
+
+      if (!manifestFileId || manifest.history.length === 0) {
+        // Delegate creating Version 1 to DriveSyncEngine outside this lock to avoid deadlock.
+        return { delegate: "push" };
+      }
+
+      const head = manifest.history[0];
+      if (!force && remote.unavailable[head.fileId]) {
+        throw new SnapshotUnavailableError(
+          `Latest version unavailable. ${remote.unavailable[head.fileId]}. Restore it in Drive Trash, choose an older version or make a new backup.`
+        );
+      }
+
+      onStatusChange?.("hashing");
+      const initialSnapshot = await exportSnapshot();
+      const data = parseBookmarksPayload(initialSnapshot.videos);
+      const bytes = packSnapshot({ data });
+      const localChecksum = await sha256Hex(bytes);
+
+      const sameFolder =
+        base?.folderId === folderId &&
+        (!base.accountId || base.accountId === engine.accountId);
+      const sameHead = Boolean(
+        sameFolder &&
+          base &&
+          base.rev === manifest.rev &&
+          base.fileId === head.fileId &&
+          base.checksum === manifest.checksum
+      );
+
+      const saveBaseline = async (
+        entry: SnapshotHistoryEntry,
+        baselineLocalChecksum = localChecksum
+      ) => {
+        const nextBaseline: LocalDriveBaseline = {
+          historical: false,
+          personalId: !engine.selectedFolderId ? folderId : base?.personalId,
+          accountId: engine.accountId,
+          folderId,
+          fileId: entry.fileId,
+          rev: entry.rev,
+          checksum: entry.checksum,
+          local: baselineLocalChecksum,
+          deviceId,
+        };
+        await setMeta(metaKey, JSON.stringify(nextBaseline));
+      };
+
+      const restoreHeadInLock = async (): Promise<LockOutcome> => {
+        onStatusChange?.("downloading");
+        if (engine.selectedFolderId && client.checkSnapshot) {
+          await client.checkSnapshot(folderId, head.fileId);
+        }
+        const stored = await client.downloadBinary(head.fileId, head.sizeBytes);
+        if (stored.length !== head.sizeBytes) {
+          throw new Error("Downloaded snapshot size mismatch.");
+        }
+        if ((await sha256Hex(stored)) !== head.checksum) {
+          throw new Error("Downloaded snapshot checksum mismatch.");
+        }
+        const unpacked = unpackSnapshot<unknown>(stored);
+        const validatedRemote = parseBookmarksPayload(unpacked.data);
+
+        const currentManifestFile = await client.findFileInFolder(
+          folderId,
+          "manifest.json"
+        );
+        if (!currentManifestFile || currentManifestFile.id !== manifestFileId) {
+          throw new ConcurrentWriteError(
+            "Remote manifest changed during restore. Refresh and retry."
+          );
+        }
+        const currentManifestRead = await client.readJson<unknown>(
+          currentManifestFile.id
+        );
+        if (
+          remote.manifestHash &&
+          currentManifestRead.hash !== remote.manifestHash
+        ) {
+          throw new ConcurrentWriteError(
+            "Remote manifest changed during restore. Refresh and retry."
+          );
+        }
+
+        const recheckedSnapshot = await exportSnapshot();
+        const recheckedData = parseBookmarksPayload(recheckedSnapshot.videos);
+        const recheckedChecksum = await sha256Hex(
+          packSnapshot({ data: recheckedData })
+        );
+        if (
+          recheckedChecksum !== localChecksum ||
+          recheckedSnapshot.revision !== initialSnapshot.revision
+        ) {
+          throw new ConcurrentWriteError(
+            "Local bookmarks changed during download. Retry the restore."
+          );
+        }
+
+        const committed = await importIfUnchanged(
+          validatedRemote,
+          initialSnapshot.revision,
+          initialSnapshot.json
+        );
+        if (!committed) {
+          throw new ConcurrentWriteError(
+            "Local bookmarks changed during download. Retry the restore."
+          );
+        }
+
+        const normalizedChecksum = await sha256Hex(
+          packSnapshot({ data: validatedRemote })
+        );
+        await saveBaseline(head, normalizedChecksum);
+        onStatusChange?.("idle");
+        return {
+          delegate: "none",
+          result: {
+            manifest,
+            restoredRemote: true,
+            replacedRev: null,
+            trashedCount: 0,
+            cleanupErrors: 0,
+          },
+        };
+      };
+
+      if (
+        !force &&
+        (localChecksum === head.checksum ||
+          (sameHead && base?.local === localChecksum))
+      ) {
+        await saveBaseline(head);
+        onStatusChange?.("idle");
+        return {
+          delegate: "none",
+          result: {
+            manifest,
+            unchanged: true,
+            replacedRev: null,
+            trashedCount: 0,
+            cleanupErrors: 0,
+          },
+        };
+      }
+
+      if (!force && !sameHead) {
+        const clean = Boolean(
+          auto &&
+            sameFolder &&
+            base &&
+            !base.historical &&
+            base.local === localChecksum &&
+            manifest.rev > base.rev
+        );
+        if (clean) {
+          return await restoreHeadInLock();
+        }
+
+        onStatusChange?.("conflict");
+        const context: ConflictContext = {
+          writeError: remote.writeError,
+          localRev: base?.rev ?? 0,
+          remoteManifest: structuredClone(manifest),
+          downloadBoth: async () => ({
+            local: new Blob([bytes as Uint8Array<ArrayBuffer>], {
+              type: "application/zip",
+            }),
+            remote: await engine.downloadSnapshot(head.fileId),
+          }),
+        };
+
+        const choice = await onConflict?.(context);
+        if (choice === "abort") {
+          onStatusChange?.("idle");
+          return {
+            delegate: "none",
+            result: {
+              manifest,
+              cancelled: true,
+              replacedRev: null,
+              trashedCount: 0,
+              cleanupErrors: 0,
+            },
+          };
+        }
+        if (choice === "download-both") {
+          const both = await context.downloadBoth();
+          triggerZipDownload(both.local, "local.zip");
+          triggerZipDownload(both.remote, "remote.zip");
+          onStatusChange?.("idle");
+          return {
+            delegate: "none",
+            result: {
+              manifest,
+              cancelled: true,
+              replacedRev: null,
+              trashedCount: 0,
+              cleanupErrors: 0,
+            },
+          };
+        }
+        if (choice === "use-remote") {
+          return await restoreHeadInLock();
+        }
+        if (choice !== "use-local") {
+          throw new SyncConflictError(context);
+        }
+
+        // Confirm local bookmarks did not change while user reviewed conflict.
+        const recheckedSnapshot = await exportSnapshot();
+        const rechecked = parseBookmarksPayload(recheckedSnapshot.videos);
+        const recheckedChecksum = await sha256Hex(
+          packSnapshot({ data: rechecked })
+        );
+        if (
+          recheckedChecksum !== localChecksum ||
+          recheckedSnapshot.revision !== initialSnapshot.revision
+        ) {
+          throw new ConcurrentWriteError(
+            "Local bookmarks changed while reviewing the conflict. Retry the backup."
+          );
+        }
+      }
+
+      if (!remote.canWrite) {
+        throw new WriteAccessError(remote.writeError);
+      }
+
+      onStatusChange?.("uploading");
+      const rev = manifest.rev + 1;
+      const createdAt = nowFn().toISOString();
+      const fileName = `snapshot-${createdAt.replace(/[:.]/g, "-")}-rev${rev}.zip`;
+
+      // Step 1: Upload replacement ZIP FIRST before touching manifest or old ZIPs.
+      const uploaded = await client.uploadFile({
+        folderId,
+        fileName,
+        mimeType: "application/zip",
+        content: bytes,
+        snapshotHash: localChecksum,
+      });
+      if (uploaded.sha256Checksum && uploaded.sha256Checksum !== localChecksum) {
+        throw new Error("Uploaded snapshot checksum mismatch");
+      }
+
+      const isV2 = manifest.protocolVersion === "2.0";
+      const newHead: SnapshotHistoryEntry = {
+        fileId: uploaded.id,
+        fileName,
+        rev,
+        createdAt,
+        deviceId,
+        checksum: localChecksum,
+        sizeBytes: bytes.length,
+        ...(isV2 ? { blobs: {} } : {}),
+      };
+
+      const { nextManifest, evicted } = buildOverwriteManifestPlan({
+        manifest,
+        newHead,
+        maxBackups,
+      });
+
+      // Step 2: Re-verify manifest hash/ID, conditionally PATCH manifest, and read back to confirm.
+      await verifyAndPatchManifest({
+        client,
+        folderId,
+        manifestFileId,
+        expectedManifestHash: remote.manifestHash,
+        nextManifest,
+      });
+
+      // Step 3: Advance local baseline only after manifest commit & read-back succeed.
+      await saveBaseline(newHead);
+
+      // Step 4: Move replaced/evicted ZIP(s) to Drive Trash best-effort.
+      const { trashedCount, cleanupErrors } = await trashEvictedSnapshots(
+        client,
+        folderId,
+        evicted,
+        onCleanupError
+      );
+
+      onStatusChange?.("idle");
+      return {
+        delegate: "none",
+        result: {
+          manifest: nextManifest,
+          replacedRev: head.rev,
+          trashedCount,
+          cleanupErrors,
+        },
+      };
+    } catch (err) {
+      onStatusChange?.(err instanceof SyncConflictError ? "conflict" : "error");
+      throw err;
+    }
+  });
+
+  if (outcome.delegate === "push") {
+    const manifest = await engine.push(force, onConflict);
+    return {
+      manifest,
+      replacedRev: null,
+      trashedCount: 0,
+      cleanupErrors: 0,
+    };
+  }
+  return outcome.result;
+}
+
+/**
+ * Remove one or more non-latest versions from manifest.json, verify read-back,
+ * and move their ZIP files to Drive Trash.
+ */
+export async function deleteDriveBackupVersions(options: {
+  engine: DriveSyncEngine<Video[]>;
+  fileIds: string[];
+  onStatusChange?: (status: SyncStatus) => void;
+  onCleanupError?: (error: unknown, fileId: string) => void;
+  _deps?: OverwriteDriveDeps;
+}): Promise<{
+  manifest: DriveManifest;
+  trashedCount: number;
+  cleanupErrors: number;
+}> {
+  const { engine, fileIds, onStatusChange, onCleanupError, _deps } = options;
+  const getAccessToken = _deps?.getAccessToken ?? getActiveSessionAccessToken;
+  const lockFn = _deps?.withLock ?? withDriveSyncLock;
+  const metaKey = getDriveMetaKey(engine);
+
+  return lockFn(metaKey, async () => {
+    try {
+      const { client, getLiveAccessToken } = createLiveDriveClient({
+        engine,
+        getAccessToken,
+        createClient: _deps?.createClient,
+      });
+      await getLiveAccessToken();
+
+      onStatusChange?.("checking");
+      const remote = await engine.fetchManifest();
+      if (!remote.canWrite) {
+        throw new WriteAccessError(remote.writeError);
+      }
+      if (!remote.manifestFileId) {
+        return { manifest: remote.manifest, trashedCount: 0, cleanupErrors: 0 };
+      }
+
+      const { nextManifest, evicted } = buildPrunedManifestPlan({
+        manifest: remote.manifest,
+        removeFileIds: new Set(fileIds),
+      });
+      if (evicted.length === 0) {
+        onStatusChange?.("idle");
+        return { manifest: remote.manifest, trashedCount: 0, cleanupErrors: 0 };
+      }
+
+      onStatusChange?.("uploading");
+      await verifyAndPatchManifest({
+        client,
+        folderId: remote.folderId,
+        manifestFileId: remote.manifestFileId,
+        expectedManifestHash: remote.manifestHash,
+        nextManifest,
+      });
+
+      const { trashedCount, cleanupErrors } = await trashEvictedSnapshots(
+        client,
+        remote.folderId,
+        evicted,
+        onCleanupError
+      );
+
+      onStatusChange?.("idle");
+      return { manifest: nextManifest, trashedCount, cleanupErrors };
+    } catch (err) {
+      onStatusChange?.("error");
+      throw err;
+    }
+  });
+}
 
 export function createBookmarksDriveEngine(options?: {
+  maxBackups?: number;
   canAutoSync?: () => boolean;
   onStatusChange?: (status: SyncStatus) => void;
 }): DriveSyncEngine<Video[]> {
   const clientId = GOOGLE_CLIENT_ID;
+  const maxBackups = normalizeDriveSyncPrefs({
+    maxBackups: options?.maxBackups,
+  }).maxBackups;
   // Always use the Chrome extension session so drive-sync-protocol never tries to inject
   // remote accounts.google.com/gsi/client scripts (blocked by MV3 extension CSP).
   const session = createChromeExtensionAuth(clientId);
@@ -874,6 +1851,7 @@ export function createBookmarksDriveEngine(options?: {
     appName: DRIVE_APP_NAME,
     folderName: DRIVE_FOLDER_NAME,
     clientId,
+    maxBackups,
     // Deliberately omit pickerApiKey in MV3 extension builds: drive-sync-protocol's
     // Google Picker loader injects https://apis.google.com/js/api.js, which Chrome MV3 CSP forbids.
     // Users still have full personal-folder sync and manual Drive folder URL/ID linking.
