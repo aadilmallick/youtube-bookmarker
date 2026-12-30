@@ -283,6 +283,9 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
 
   const askInline = useCallback(
     (nextPrompt: InlinePrompt): Promise<string> => {
+      if (!mountedRef.current || !isOpenRef.current) {
+        return Promise.resolve("cancel");
+      }
       if (promptResolverRef.current) {
         promptResolverRef.current("cancel");
         promptResolverRef.current = null;
@@ -306,6 +309,7 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
   }, []);
 
   const handleClose = useCallback(() => {
+    isOpenRef.current = false;
     if (promptResolverRef.current) {
       promptResolverRef.current("cancel");
       promptResolverRef.current = null;
@@ -554,8 +558,15 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
       if (!dialog.open) {
         dialog.showModal();
       }
-    } else if (dialog.open) {
-      dialog.close();
+    } else {
+      if (promptResolverRef.current) {
+        promptResolverRef.current("cancel");
+        promptResolverRef.current = null;
+      }
+      setPrompt(null);
+      if (dialog.open) {
+        dialog.close();
+      }
     }
 
     return detachFallback;
@@ -595,7 +606,7 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
       const detail =
         `Your last sync was Version ${context.localRev}. Drive is at Version ${context.remoteManifest.rev}. ` +
         (canWrite
-          ? "Keeping local publishes your current bookmarks to Drive."
+          ? "Keeping local publishes your current bookmarks to Drive. "
           : `${context.writeError} `) +
         "Using Drive replaces local bookmarks.";
 
@@ -1028,10 +1039,14 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
       return;
     }
 
+    let disposed = false;
     const delayMs = prefs.autoSyncIntervalMin * 60_000;
     const scheduleNext = (ms: number) => {
+      if (disposed) return;
       autoTimerRef.current = window.setTimeout(async () => {
+        autoTimerRef.current = null;
         if (
+          disposed ||
           !mountedRef.current ||
           !destinationReadyRef.current ||
           !connectedRef.current ||
@@ -1051,8 +1066,10 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
         }
         busyRef.current = true;
         setBusy(true);
+        let succeeded = false;
         try {
           await executeBackupOrSync("sync", true);
+          succeeded = true;
         } catch (err) {
           const msg = getErrorMessage(err, "Scheduled auto-sync paused.");
           if (err instanceof AuthRequiredError || !engineRef.current.isAuthenticated()) {
@@ -1078,12 +1095,30 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
           if (mountedRef.current) {
             setBusy(false);
           }
+          if (
+            succeeded &&
+            !disposed &&
+            mountedRef.current &&
+            destinationReadyRef.current &&
+            connectedRef.current &&
+            prefsRef.current.autoSyncEnabled &&
+            remoteRef.current
+          ) {
+            const latestHead = remoteRef.current.manifest.history[0];
+            const latestHeadIssue = latestHead
+              ? remoteRef.current.unavailable?.[latestHead.fileId]
+              : undefined;
+            if (!latestHeadIssue) {
+              scheduleNext(delayMs);
+            }
+          }
         }
       }, ms);
     };
 
     scheduleNext(delayMs);
     return () => {
+      disposed = true;
       if (autoTimerRef.current !== null) {
         window.clearTimeout(autoTimerRef.current);
         autoTimerRef.current = null;
