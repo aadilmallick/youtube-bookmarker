@@ -10,19 +10,28 @@ const md = require(path.resolve(process.env.TEST_BUILD_DIR || "/tmp/yb-test-buil
 const { MarkdownRenderer, sanitizeMarkdownUrl } = md;
 
 describe("sanitizeMarkdownUrl", () => {
-  test("allows http, https, mailto, relative paths, and safe raster data images", () => {
+  test("allows http, https, mailto, and safe raster data images", () => {
     assert.equal(sanitizeMarkdownUrl("https://example.com/a", "a", "href"), "https://example.com/a");
     assert.equal(sanitizeMarkdownUrl("http://example.com", "a", "href"), "http://example.com");
     assert.equal(sanitizeMarkdownUrl("mailto:test@example.com", "a", "href"), "mailto:test@example.com");
-    assert.equal(sanitizeMarkdownUrl("#section-1", "a", "href"), "#section-1");
-    assert.equal(sanitizeMarkdownUrl("/docs/intro", "a", "href"), "/docs/intro");
     assert.equal(
       sanitizeMarkdownUrl("data:image/png;base64,iVBORw0KGgo=", "img", "src"),
       "data:image/png;base64,iVBORw0KGgo="
     );
+    assert.equal(sanitizeMarkdownUrl("mailto:test@example.com", "img", "src"), null);
+    assert.equal(
+      sanitizeMarkdownUrl("data:image/png;base64,iVBORw0KGgo=", "a", "href"),
+      null
+    );
   });
 
-  test("rejects javascript:, vbscript:, data:text/html, and data:image/svg+xml URLs", () => {
+  test("rejects relative, protocol-relative, anchor, javascript:, vbscript:, and unsafe data: URLs", () => {
+    assert.equal(sanitizeMarkdownUrl("//evil.com/phish", "a", "href"), null);
+    assert.equal(sanitizeMarkdownUrl("/docs/intro", "a", "href"), null);
+    assert.equal(sanitizeMarkdownUrl("./rel", "a", "href"), null);
+    assert.equal(sanitizeMarkdownUrl("../up", "a", "href"), null);
+    assert.equal(sanitizeMarkdownUrl("options.html", "a", "href"), null);
+    assert.equal(sanitizeMarkdownUrl("#section-1", "a", "href"), null);
     assert.equal(sanitizeMarkdownUrl("javascript:alert(1)", "a", "href"), null);
     assert.equal(sanitizeMarkdownUrl("JaVaScRiPt:alert(1)", "a", "href"), null);
     assert.equal(sanitizeMarkdownUrl("vbscript:msgbox(1)", "a", "href"), null);
@@ -33,9 +42,9 @@ describe("sanitizeMarkdownUrl", () => {
 });
 
 describe("MarkdownRenderer", () => {
-  test("renders dark-mode GFM elements cleanly", () => {
+  test("renders dark-mode GFM elements cleanly without heading IDs", () => {
     const sample = [
-      "# Title",
+      "# edit-dialog-title",
       "",
       "Some **bold**, *italic*, ~~strike~~, and `inline()`.",
       "",
@@ -59,7 +68,8 @@ describe("MarkdownRenderer", () => {
     );
 
     assert.match(html, /class="markdown-body gh-dark is-compact"/);
-    assert.match(html, /<h1[^>]*>Title<\/h1>/);
+    assert.match(html, /<h1>edit-dialog-title<\/h1>/);
+    assert.doesNotMatch(html, /id="edit-dialog-title"/);
     assert.match(html, /<strong>bold<\/strong>/);
     assert.match(html, /<em>italic<\/em>/);
     assert.match(html, /<del>strike<\/del>/);
@@ -72,11 +82,12 @@ describe("MarkdownRenderer", () => {
     assert.match(html, /<a href="https:\/\/example\.com\/docs" target="_blank" rel="noopener noreferrer">Docs<\/a>/);
   });
 
-  test("neutralizes raw HTML tags and javascript: links", () => {
+  test("neutralizes raw HTML tags, javascript: links, and relative extension links", () => {
     const payload = [
       '<script>alert("xss")</script>',
       '<img src="x" onerror="alert(1)" />',
       "[click me](javascript:alert(1))",
+      "[docs](/docs/intro)",
     ].join("\n\n");
 
     const html = renderToStaticMarkup(
@@ -86,8 +97,10 @@ describe("MarkdownRenderer", () => {
     assert.doesNotMatch(html, /<script\b/i);
     assert.doesNotMatch(html, /<img\b/i);
     assert.doesNotMatch(html, /href="javascript:/i);
+    assert.doesNotMatch(html, /href="\/docs\/intro"/i);
     assert.match(html, /&lt;script&gt;/i);
     assert.match(html, /&lt;img /i);
     assert.match(html, /<span>click me<\/span>/);
+    assert.match(html, /<span>docs<\/span>/);
   });
 });

@@ -14,7 +14,6 @@ import {
   type ConflictResolution,
   DEFAULT_AUTO_SYNC_INTERVAL_MIN,
   DEFAULT_DRIVE_SYNC_PREFS,
-  DRIVE_APP_NAME,
   type DriveRemoteState,
   type DriveSyncPrefs,
   FolderUnavailableError,
@@ -74,7 +73,10 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1048576).toFixed(1)} MB`;
 }
 
-function attachClosedByFallback(dialog: HTMLDialogElement): () => void {
+function attachClosedByFallback(
+  dialog: HTMLDialogElement,
+  canClose: () => boolean
+): () => void {
   if ("closedBy" in HTMLDialogElement.prototype) {
     return () => {};
   }
@@ -94,7 +96,7 @@ function attachClosedByFallback(dialog: HTMLDialogElement): () => void {
     pressedOutside = isOutside(e);
   };
   const onPointerUp = (e: PointerEvent) => {
-    if (pressedOutside && isOutside(e)) {
+    if (pressedOutside && isOutside(e) && canClose()) {
       dialog.close();
     }
     pressedOutside = false;
@@ -137,6 +139,7 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
   const [internalOpen, setInternalOpen] = useState(false);
   const [status, setStatus] = useState<SyncStatus>("idle");
   const [prefs, setPrefs] = useState<DriveSyncPrefs>(DEFAULT_DRIVE_SYNC_PREFS);
+  const [prefsLoaded, setPrefsLoaded] = useState(false);
   const [maxBackupsDraft, setMaxBackupsDraft] = useState<string>(
     String(DEFAULT_DRIVE_SYNC_PREFS.maxBackups)
   );
@@ -145,6 +148,10 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
   );
   const [connected, setConnected] = useState(false);
   const [remote, setRemote] = useState<DriveRemoteState | null>(null);
+  const [boundEngine, setBoundEngine] = useState<ReturnType<
+    typeof createBookmarksDriveEngine
+  > | null>(null);
+  const [boundFolderId, setBoundFolderId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; isError: boolean } | null>(
     null
@@ -157,20 +164,30 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
   const [autoSyncPaused, setAutoSyncPaused] = useState<string>("");
   const [prompt, setPrompt] = useState<InlinePrompt | null>(null);
 
+  const isOpen = variant === "modal" ? Boolean(controlledOpen) : internalOpen;
+
   const dialogRef = useRef<HTMLDialogElement>(null);
   const promptResolverRef = useRef<((value: string) => void) | null>(null);
   const autoTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
+  const lastAttemptedBindRef = useRef<{
+    engine: ReturnType<typeof createBookmarksDriveEngine>;
+    folderId: string | null;
+  } | null>(null);
   const prefsRef = useRef<DriveSyncPrefs>(prefs);
   prefsRef.current = prefs;
+  const maxBackupsDraftRef = useRef(maxBackupsDraft);
+  maxBackupsDraftRef.current = maxBackupsDraft;
   const connectedRef = useRef(connected);
   connectedRef.current = connected;
   const remoteRef = useRef(remote);
   remoteRef.current = remote;
   const busyRef = useRef(busy);
   busyRef.current = busy;
-
-  const isOpen = variant === "modal" ? Boolean(controlledOpen) : internalOpen;
+  const isOpenRef = useRef(isOpen);
+  isOpenRef.current = isOpen;
+  const canAutoSyncRef = useRef(canAutoSync);
+  canAutoSyncRef.current = canAutoSync;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -187,12 +204,18 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
   // Load and live-subscribe to shared Drive sync preferences across Options & Side Panel
   useEffect(() => {
     let active = true;
-    getDriveSyncPrefs().then((loaded) => {
-      if (!active) return;
-      setPrefs(loaded);
-      setMaxBackupsDraft(String(loaded.maxBackups));
-      setIntervalDraft(String(loaded.autoSyncIntervalMin));
-    });
+    getDriveSyncPrefs()
+      .then((loaded) => {
+        if (!active) return;
+        setPrefs(loaded);
+        setMaxBackupsDraft(String(loaded.maxBackups));
+        setIntervalDraft(String(loaded.autoSyncIntervalMin));
+      })
+      .finally(() => {
+        if (active) {
+          setPrefsLoaded(true);
+        }
+      });
     const unsubscribe = subscribeDriveSyncPrefs((next) => {
       setPrefs(next);
       setMaxBackupsDraft(String(next.maxBackups));
@@ -212,18 +235,31 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
     }
   }, []);
 
+  const stableCanAutoSync = useCallback(
+    () => (canAutoSyncRef.current ? canAutoSyncRef.current() : true),
+    []
+  );
+
   const engine = useMemo(
     () =>
       createBookmarksDriveEngine({
         maxBackups: prefs.maxBackups,
-        canAutoSync,
+        canAutoSync: stableCanAutoSync,
         onStatusChange: handleStatusChange,
       }),
-    [canAutoSync, prefs.maxBackups, handleStatusChange]
+    [prefs.maxBackups, handleStatusChange, stableCanAutoSync]
   );
 
   const engineRef = useRef(engine);
   engineRef.current = engine;
+
+  const destinationReady =
+    connected &&
+    Boolean(remote) &&
+    boundEngine === engine &&
+    boundFolderId === prefs.linkedFolderId;
+  const destinationReadyRef = useRef(destinationReady);
+  destinationReadyRef.current = destinationReady;
 
   const updatePrefs = useCallback(
     async (patch: Partial<DriveSyncPrefs>) => {
@@ -283,14 +319,16 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
   }, [variant, controlledClose]);
 
   const handleSyncComplete = useCallback(
-    (successText?: string) => {
+    (successText?: string, silent = false) => {
       setLastError(null);
       setShowReplacePersonal(false);
       setLastSyncedAt(new Date().toLocaleTimeString());
-      if (successText) {
+      if (successText && !silent) {
         setMessage({ text: successText, isError: false });
       }
-      onSyncComplete?.();
+      if (!silent) {
+        onSyncComplete?.();
+      }
     },
     [onSyncComplete]
   );
@@ -311,8 +349,14 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
         );
 
         if (err instanceof AuthRequiredError || !engineRef.current.isAuthenticated()) {
+          if (err instanceof AuthRequiredError) {
+            void engineRef.current.disconnect(false);
+          }
           setConnected(false);
           setRemote(null);
+          setBoundEngine(null);
+          setBoundFolderId(null);
+          lastAttemptedBindRef.current = null;
         }
         if (err instanceof PersonalFolderMissingError && !engineRef.current.selectedFolderId) {
           setShowReplacePersonal(true);
@@ -333,7 +377,7 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
           ) {
             inspectInterruptedFirstBackup(engineRef.current)
               .then(async (info: InterruptedFirstBackupInfo | null) => {
-                if (!info || !mountedRef.current) return;
+                if (!info || !mountedRef.current || !isOpenRef.current) return;
                 const choice = await askInline({
                   title: "Repair interrupted first backup?",
                   description: `Your Drive folder "${info.folderName}" has ${info.archives.length} uncommitted archive ${info.archives.length === 1 ? "file" : "files"} without a manifest.json, likely from an interrupted initial upload. Continuing moves ${info.archives.length === 1 ? "it" : "them"} to Drive Trash (still recoverable there) and uploads a clean Version 1 backup.`,
@@ -346,28 +390,19 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
                     },
                   ],
                 });
-                if (choice !== "repair") return;
-                setBusy(true);
-                busyRef.current = true;
-                try {
-                  await repairInterruptedFirstBackup(info, engineRef.current);
-                  const nextRemote = await engineRef.current.fetchManifest();
+                if (choice !== "repair" || !mountedRef.current) return;
+                await runTask(async () => {
+                  const activeEngine = engineRef.current;
+                  await repairInterruptedFirstBackup(info, activeEngine);
+                  const nextRemote = await activeEngine.fetchManifest();
+                  if (!mountedRef.current) return;
                   setRemote(nextRemote);
+                  setBoundEngine(activeEngine);
+                  setBoundFolderId(prefsRef.current.linkedFolderId);
                   handleSyncComplete(
                     `Created clean backup Version ${nextRemote.manifest.rev}.`
                   );
-                } catch (repairErr) {
-                  const repairMsg = getErrorMessage(
-                    repairErr,
-                    "Failed to repair interrupted first backup."
-                  );
-                  setMessage({ text: repairMsg, isError: true });
-                  setLastError(repairMsg);
-                  onError?.(repairMsg);
-                } finally {
-                  busyRef.current = false;
-                  if (mountedRef.current) setBusy(false);
-                }
+                });
               })
               .catch(() => {
                 // Keep standard FolderUnavailableError guidance if inspection fails.
@@ -406,11 +441,15 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
           setFolderInput(savedFolderId);
           throw err;
         }
+      } else if (targetEngine.selectedFolderId) {
+        nextRemote = await targetEngine.selectFolder(undefined);
       } else {
         nextRemote = await targetEngine.fetchManifest();
       }
       if (!mountedRef.current) return nextRemote;
       setRemote(nextRemote);
+      setBoundEngine(targetEngine);
+      setBoundFolderId(savedFolderId);
       setShowReplacePersonal(false);
       return nextRemote;
     },
@@ -423,6 +462,9 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
       engineRef.current.disconnect(false, true);
       setConnected(false);
       setRemote(null);
+      setBoundEngine(null);
+      setBoundFolderId(null);
+      lastAttemptedBindRef.current = null;
       setPrompt(null);
       promptResolverRef.current?.("cancel");
       promptResolverRef.current = null;
@@ -431,14 +473,32 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
     });
   }, []);
 
-  // Silently rebind cached chrome.storage.session token when modal opens or engine recreates
+  // Reset failed bind memo when modal closes so reopening retries cleanly
   useEffect(() => {
+    if (!isOpen && !destinationReadyRef.current) {
+      lastAttemptedBindRef.current = null;
+    }
+  }, [isOpen]);
+
+  // Silently rebind cached chrome.storage.session token and linked folder once prefs are loaded
+  useEffect(() => {
+    if (!prefsLoaded || busy) return;
     let cancelled = false;
+    const targetFolderId = prefs.linkedFolderId;
+    const alreadyAttempted =
+      lastAttemptedBindRef.current?.engine === engine &&
+      lastAttemptedBindRef.current?.folderId === targetFolderId;
+
     const syncSession = async () => {
       if (!isOpen && !connectedRef.current) return;
       if (engine.isAuthenticated()) {
         setConnected(true);
-        if (isOpen && !remoteRef.current && !busyRef.current) {
+        const needsBind =
+          boundEngine !== engine ||
+          boundFolderId !== targetFolderId ||
+          (isOpen && !remoteRef.current);
+        if (needsBind && !alreadyAttempted) {
+          lastAttemptedBindRef.current = { engine, folderId: targetFolderId };
           runTask(async () => {
             await loadRemoteForEngine(engine);
           });
@@ -449,13 +509,18 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
       if (cancelled || !active) {
         if (!cancelled && !engine.isAuthenticated()) {
           setConnected(false);
+          setRemote(null);
+          setBoundEngine(null);
+          setBoundFolderId(null);
+          lastAttemptedBindRef.current = null;
         }
         return;
       }
-      if (busyRef.current) return;
+      if (busyRef.current || alreadyAttempted) return;
+      lastAttemptedBindRef.current = { engine, folderId: targetFolderId };
       runTask(async () => {
         await engine.connect(false);
-        if (cancelled) return;
+        if (!mountedRef.current || engineRef.current !== engine) return;
         setConnected(true);
         await loadRemoteForEngine(engine);
       });
@@ -464,14 +529,27 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [engine, isOpen, loadRemoteForEngine, runTask]);
+  }, [
+    prefsLoaded,
+    engine,
+    isOpen,
+    prefs.linkedFolderId,
+    busy,
+    boundEngine,
+    boundFolderId,
+    loadRemoteForEngine,
+    runTask,
+  ]);
 
   // Open/close native modal <dialog>
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
 
-    const detachFallback = attachClosedByFallback(dialog);
+    const detachFallback = attachClosedByFallback(
+      dialog,
+      () => !busyRef.current && !promptResolverRef.current
+    );
     if (isOpen) {
       if (!dialog.open) {
         dialog.showModal();
@@ -548,6 +626,10 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
       await engine.connect(true);
       setConnected(true);
       setAutoSyncPaused("");
+      lastAttemptedBindRef.current = {
+        engine,
+        folderId: prefsRef.current.linkedFolderId,
+      };
       const nextRemote = await loadRemoteForEngine(engine);
       setMessage({
         text: `Connected to ${nextRemote.folderName}.`,
@@ -565,6 +647,9 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
       await engine.disconnect(false);
       setConnected(false);
       setRemote(null);
+      setBoundEngine(null);
+      setBoundFolderId(null);
+      lastAttemptedBindRef.current = null;
       setShowFolderForm(false);
       setShowReplacePersonal(false);
       setPrompt(null);
@@ -577,9 +662,11 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
 
   const handleRefresh = () => {
     runTask(async () => {
-      const nextRemote = await engine.fetchManifest();
-      setRemote(nextRemote);
-      setShowReplacePersonal(false);
+      lastAttemptedBindRef.current = {
+        engine,
+        folderId: prefsRef.current.linkedFolderId,
+      };
+      const nextRemote = await loadRemoteForEngine(engine);
       setMessage({
         text: `Refreshed (${nextRemote.manifest.history.length} saved ${nextRemote.manifest.history.length === 1 ? "version" : "versions"}).`,
         isError: false,
@@ -592,12 +679,20 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
     const trimmed = folderInput.trim();
     if (!trimmed) return;
     runTask(async () => {
+      const prevFolderId = engine.selectedFolderId;
       const nextRemote = await engine.selectFolder(trimmed);
-      await updatePrefs({
+      const saved = await updatePrefs({
         linkedFolderId: engine.selectedFolderId ?? nextRemote.folderId,
         linkedFolderName: nextRemote.folderName,
       });
+      if (!saved) {
+        await engine.selectFolder(prevFolderId).catch(() => {});
+        return;
+      }
       setRemote(nextRemote);
+      setBoundEngine(engine);
+      setBoundFolderId(saved.linkedFolderId);
+      lastAttemptedBindRef.current = { engine, folderId: saved.linkedFolderId };
       setShowFolderForm(false);
       setShowReplacePersonal(false);
       setAutoSyncPaused("");
@@ -610,9 +705,20 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
 
   const handleUseMyDrive = () => {
     runTask(async () => {
+      const prevFolderId = engine.selectedFolderId;
       const nextRemote = await engine.selectFolder(undefined);
-      await updatePrefs({ linkedFolderId: null, linkedFolderName: null });
+      const saved = await updatePrefs({
+        linkedFolderId: null,
+        linkedFolderName: null,
+      });
+      if (!saved) {
+        await engine.selectFolder(prevFolderId).catch(() => {});
+        return;
+      }
       setRemote(nextRemote);
+      setBoundEngine(engine);
+      setBoundFolderId(null);
+      lastAttemptedBindRef.current = { engine, folderId: null };
       setShowFolderForm(false);
       setShowReplacePersonal(false);
       setAutoSyncPaused("");
@@ -639,10 +745,20 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
         ],
       });
       if (choice !== "create") return;
+      const hadLinkedFolder = prefsRef.current.linkedFolderId !== null;
       await engine.replaceMissingPersonalFolder();
-      await updatePrefs({ linkedFolderId: null, linkedFolderName: null });
+      const saved = hadLinkedFolder
+        ? await updatePrefs({ linkedFolderId: null, linkedFolderName: null })
+        : null;
       const nextRemote = await engine.fetchManifest();
       setRemote(nextRemote);
+      setBoundEngine(engine);
+      if (!hadLinkedFolder || saved) {
+        setBoundFolderId(null);
+        lastAttemptedBindRef.current = { engine, folderId: null };
+      } else {
+        return;
+      }
       setShowReplacePersonal(false);
       setShowFolderForm(false);
       handleSyncComplete("New personal backup folder created.");
@@ -651,8 +767,14 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
 
   const executeBackupOrSync = useCallback(
     async (mode: "sync" | "backup", isScheduled = false) => {
-      const prevRev = remoteRef.current?.manifest.rev ?? 0;
+      const currentRemote = remoteRef.current;
+      const prevRev = currentRemote?.manifest.rev ?? 0;
       const currentPrefs = prefsRef.current;
+      const currentHead = currentRemote?.manifest.history[0] ?? null;
+      const currentHeadIssue =
+        currentHead && currentRemote?.unavailable
+          ? currentRemote.unavailable[currentHead.fileId]
+          : undefined;
       let cancelled = false;
       const conflictHandler = isScheduled
         ? undefined
@@ -662,11 +784,42 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
             return decision;
           };
 
+      let effectiveMaxBackups = currentPrefs.maxBackups;
+      let activeEngine = engine;
+      if (!isScheduled) {
+        const trimmedDraft = maxBackupsDraftRef.current.trim();
+        if (trimmedDraft) {
+          const parsedDraft = Number(trimmedDraft);
+          if (Number.isFinite(parsedDraft)) {
+            const clampedDraft = Math.max(
+              MIN_MAX_BACKUPS,
+              Math.min(MAX_MAX_BACKUPS, Math.trunc(parsedDraft))
+            );
+            effectiveMaxBackups = clampedDraft;
+            if (clampedDraft !== currentPrefs.maxBackups) {
+              const saved = await updatePrefs({ maxBackups: clampedDraft });
+              if (!saved) return;
+              if (!currentPrefs.overwriteLatest) {
+                activeEngine = createBookmarksDriveEngine({
+                  maxBackups: clampedDraft,
+                  canAutoSync: stableCanAutoSync,
+                  onStatusChange: handleStatusChange,
+                });
+                await activeEngine.connect(false);
+                if (saved.linkedFolderId) {
+                  await activeEngine.selectFolder(saved.linkedFolderId);
+                }
+              }
+            }
+          }
+        }
+      }
+
       if (
         mode === "backup" &&
         !isScheduled &&
-        headIssue &&
-        remoteRef.current?.manifest.latestSnapshotId
+        currentHeadIssue &&
+        currentRemote?.manifest.latestSnapshotId
       ) {
         const decision = await askInline({
           title: "Make a replacement backup?",
@@ -678,11 +831,11 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
           ],
         });
         if (decision !== "replace") return;
-        await engine.repairLatest(
-          remoteRef.current.folderId,
-          remoteRef.current.manifest.latestSnapshotId
+        await activeEngine.repairLatest(
+          currentRemote.folderId,
+          currentRemote.manifest.latestSnapshotId
         );
-        const refreshed = await engine.fetchManifest();
+        const refreshed = await activeEngine.fetchManifest();
         setRemote(refreshed);
         setAutoSyncPaused("");
         handleSyncComplete(
@@ -691,13 +844,11 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
         return;
       }
 
-      if (
-        currentPrefs.overwriteLatest &&
-        (remoteRef.current?.manifest.history.length ?? 0) > 0
-      ) {
+      if (currentPrefs.overwriteLatest) {
         const result = await overwriteLatestBackup({
-          engine,
-          maxBackups: currentPrefs.maxBackups,
+          engine: activeEngine,
+          maxBackups: effectiveMaxBackups,
+          expectedFolderId: isScheduled ? currentRemote?.folderId : undefined,
           auto: mode === "sync",
           onConflict: conflictHandler,
           onStatusChange: handleStatusChange,
@@ -706,24 +857,27 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
           setMessage({ text: "Both versions were kept.", isError: false });
           return;
         }
-        const refreshed = await engine.fetchManifest();
+        const refreshed = await activeEngine.fetchManifest();
         setRemote(refreshed);
         setAutoSyncPaused("");
         if (result.unchanged) {
           handleSyncComplete(
-            `Drive is already up to date (Version ${result.manifest.rev}).`
+            `Drive is already up to date (Version ${result.manifest.rev}).`,
+            isScheduled
           );
         } else if (result.restoredRemote) {
           handleSyncComplete(
             `Restored newer Version ${result.manifest.rev} from Drive.`
           );
+        } else if (result.replacedRev === null) {
+          handleSyncComplete(
+            `Created backup Version ${result.manifest.rev}.`
+          );
         } else {
           const trashNote =
-            result.replacedRev !== null
-              ? result.cleanupErrors > 0
-                ? `; replaced Version ${result.replacedRev} (${result.cleanupErrors} cleanup ${result.cleanupErrors === 1 ? "error" : "errors"})`
-                : `; replaced Version ${result.replacedRev} (moved to Drive Trash)`
-              : "";
+            result.cleanupErrors > 0
+              ? `; replaced Version ${result.replacedRev} (${result.cleanupErrors} cleanup ${result.cleanupErrors === 1 ? "error" : "errors"})`
+              : `; replaced Version ${result.replacedRev} (moved to Drive Trash)`;
           handleSyncComplete(
             `Overwrote latest backup (now Version ${result.manifest.rev}${trashNote}).`
           );
@@ -733,25 +887,35 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
 
       const manifest =
         mode === "sync"
-          ? isScheduled && remoteRef.current
-            ? await engine.syncScheduled(remoteRef.current.folderId)
-            : await engine.sync(conflictHandler)
-          : await engine.push(false, conflictHandler);
+          ? isScheduled && currentRemote
+            ? await activeEngine.syncScheduled(currentRemote.folderId)
+            : await activeEngine.sync(conflictHandler)
+          : await activeEngine.push(false, conflictHandler);
 
       if (cancelled) {
         setMessage({ text: "Both versions were kept.", isError: false });
         return;
       }
-      const refreshed = await engine.fetchManifest();
+      const refreshed = await activeEngine.fetchManifest();
       setRemote(refreshed);
       setAutoSyncPaused("");
+      const unchanged = prevRev === manifest.rev;
       handleSyncComplete(
-        prevRev === manifest.rev
+        unchanged
           ? `Drive is up to date (Version ${manifest.rev}).`
-          : `Synced Version ${manifest.rev}.`
+          : `Synced Version ${manifest.rev}.`,
+        isScheduled && unchanged
       );
     },
-    [askInline, chooseConflict, engine, handleStatusChange, handleSyncComplete]
+    [
+      askInline,
+      chooseConflict,
+      engine,
+      handleStatusChange,
+      handleSyncComplete,
+      stableCanAutoSync,
+      updatePrefs,
+    ]
   );
 
   const handleRestore = (entry: SnapshotHistoryEntry) => {
@@ -805,7 +969,9 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
       const msg =
         result.cleanupErrors > 0
           ? `Removed Version ${entry.rev} from history (${result.cleanupErrors} trash error).`
-          : `Moved Version ${entry.rev} to Drive Trash.`;
+          : result.trashedCount === 0
+            ? `Version ${entry.rev} was already removed from history.`
+            : `Moved Version ${entry.rev} to Drive Trash.`;
       setMessage({ text: msg, isError: false });
     });
   };
@@ -840,7 +1006,9 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
       const msg =
         result.cleanupErrors > 0
           ? `Trimmed history to ${targetMax} (${result.cleanupErrors} cleanup ${result.cleanupErrors === 1 ? "error" : "errors"}).`
-          : `Trimmed history to ${targetMax} (moved ${result.trashedCount} older ${result.trashedCount === 1 ? "version" : "versions"} to Drive Trash).`;
+          : result.trashedCount === 0
+            ? `History is already within ${targetMax} ${targetMax === 1 ? "version" : "versions"}.`
+            : `Trimmed history to ${targetMax} (moved ${result.trashedCount} older ${result.trashedCount === 1 ? "version" : "versions"} to Drive Trash).`;
       setMessage({ text: msg, isError: false });
     });
   };
@@ -852,8 +1020,7 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
       autoTimerRef.current = null;
     }
     if (
-      !connected ||
-      !remote ||
+      !destinationReady ||
       !prefs.autoSyncEnabled ||
       Boolean(autoSyncPaused) ||
       Boolean(headIssue)
@@ -866,6 +1033,7 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
       autoTimerRef.current = window.setTimeout(async () => {
         if (
           !mountedRef.current ||
+          !destinationReadyRef.current ||
           !connectedRef.current ||
           !prefsRef.current.autoSyncEnabled ||
           !remoteRef.current
@@ -887,9 +1055,22 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
           await executeBackupOrSync("sync", true);
         } catch (err) {
           const msg = getErrorMessage(err, "Scheduled auto-sync paused.");
+          if (err instanceof AuthRequiredError || !engineRef.current.isAuthenticated()) {
+            if (err instanceof AuthRequiredError) {
+              void engineRef.current.disconnect(false);
+            }
+            if (mountedRef.current) {
+              setConnected(false);
+              setRemote(null);
+              setBoundEngine(null);
+              setBoundFolderId(null);
+              lastAttemptedBindRef.current = null;
+            }
+          }
           if (mountedRef.current) {
             setAutoSyncPaused("Paused. Review changes with Sync now.");
             setMessage({ text: msg, isError: true });
+            setLastError(msg);
           }
           onError?.(msg);
         } finally {
@@ -909,8 +1090,7 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
       }
     };
   }, [
-    connected,
-    remote,
+    destinationReady,
     prefs.autoSyncEnabled,
     prefs.autoSyncIntervalMin,
     autoSyncPaused,
@@ -921,6 +1101,10 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
 
   const commitMaxBackups = useCallback(
     (rawValue: string) => {
+      if (!rawValue.trim()) {
+        setMaxBackupsDraft(String(prefsRef.current.maxBackups));
+        return;
+      }
       const parsed = Number(rawValue);
       if (!Number.isFinite(parsed)) {
         setMaxBackupsDraft(String(prefsRef.current.maxBackups));
@@ -940,6 +1124,10 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
 
   const commitInterval = useCallback(
     (rawValue: string) => {
+      if (!rawValue.trim()) {
+        setIntervalDraft(String(prefsRef.current.autoSyncIntervalMin));
+        return;
+      }
       const parsed = Number(rawValue);
       if (!Number.isFinite(parsed)) {
         setIntervalDraft(String(prefsRef.current.autoSyncIntervalMin));
@@ -1265,7 +1453,7 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
                   <button
                     type="button"
                     className="btn-secondary"
-                    disabled={busy}
+                    disabled={busy || !destinationReady}
                     onClick={handleTrimExcess}
                   >
                     Trim to {prefs.maxBackups} now
@@ -1282,7 +1470,7 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
                     id={`${variant}-autosync`}
                     type="checkbox"
                     checked={prefs.autoSyncEnabled}
-                    disabled={busy || !remote}
+                    disabled={busy || !destinationReady}
                     onChange={(e) => {
                       setAutoSyncPaused("");
                       updatePrefs({ autoSyncEnabled: e.target.checked });
@@ -1303,7 +1491,7 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
                     max={MAX_AUTO_SYNC_INTERVAL_MIN}
                     step={1}
                     value={intervalDraft}
-                    disabled={busy || !remote}
+                    disabled={busy || !destinationReady}
                     aria-label="Auto-sync interval in minutes"
                     onChange={(e) => setIntervalDraft(e.target.value)}
                     onBlur={(e) => commitInterval(e.target.value)}
@@ -1331,7 +1519,7 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
               <button
                 type="button"
                 className="btn-primary"
-                disabled={busy || !remote || Boolean(headIssue)}
+                disabled={busy || !destinationReady || Boolean(headIssue)}
                 onClick={() => runTask(() => executeBackupOrSync("sync"))}
               >
                 Sync now
@@ -1339,7 +1527,7 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
               <button
                 type="button"
                 className="btn-secondary"
-                disabled={busy || !remote?.canWrite}
+                disabled={busy || !destinationReady || !remote?.canWrite}
                 onClick={() => runTask(() => executeBackupOrSync("backup"))}
               >
                 {backupButtonLabel}
@@ -1347,7 +1535,7 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
               <button
                 type="button"
                 className="btn-secondary"
-                disabled={busy || !head || Boolean(headIssue)}
+                disabled={busy || !destinationReady || !head || Boolean(headIssue)}
                 onClick={() => head && handleRestore(head)}
               >
                 Restore
@@ -1451,7 +1639,7 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
                         <button
                           type="button"
                           className="btn-secondary drive-restore-btn"
-                          disabled={busy || Boolean(issue)}
+                          disabled={busy || !destinationReady || Boolean(issue)}
                           aria-label={`Restore version ${entry.rev}`}
                           onClick={() => handleRestore(entry)}
                         >
@@ -1461,7 +1649,7 @@ const DriveSyncWidget: React.FC<DriveSyncWidgetProps> = ({
                           <button
                             type="button"
                             className="icon-btn drive-delete-ver-btn"
-                            disabled={busy}
+                            disabled={busy || !destinationReady}
                             aria-label={`Move version ${entry.rev} to Drive Trash`}
                             title={`Move Version ${entry.rev} to Drive Trash`}
                             onClick={() => handleDeleteVersion(entry)}

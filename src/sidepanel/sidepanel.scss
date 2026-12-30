@@ -421,8 +421,8 @@ a {
     color: var(--sp-text-muted);
   }
 
-  input,
-  textarea {
+  > input,
+  > textarea {
     inline-size: 100%;
     padding: 0.48rem 0.6rem;
     border-radius: var(--sp-radius-sm);
@@ -445,7 +445,7 @@ a {
     }
   }
 
-  textarea {
+  > textarea {
     resize: vertical;
     min-block-size: 56px;
   }
@@ -1293,8 +1293,21 @@ dialog.sp-bottom-sheet[open]::backdrop {
   min-block-size: 0;
   display: flex;
   flex-direction: column;
+  gap: 0.5rem;
+  overflow-y: auto;
   padding-inline: 0.75rem;
   padding-block-end: 0.65rem;
+}
+
+.bottom-sheet-error {
+  flex-shrink: 0;
+  padding: 0.45rem 0.65rem;
+  border-radius: var(--sp-radius-sm);
+  background-color: rgb(240 84 84 / 0.16);
+  border: 1px solid rgb(240 84 84 / 0.45);
+  color: #ffb3b3;
+  font-size: 0.78rem;
+  line-height: 1.4;
 }
 
 .bottom-sheet-footer {

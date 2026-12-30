@@ -15,6 +15,7 @@ const {
   overwriteLatestBackup,
   deleteDriveBackupVersions,
   ConcurrentWriteError,
+  AuthRequiredError,
 } = driveSync;
 
 const SAMPLE_VIDEOS = [
@@ -214,14 +215,28 @@ describe("overwriteLatestBackup", () => {
     historyRevs = [3, 2, 1],
     baselineMatchesHead = true,
     patchShouldFail = false,
+    trashFailFileId = null,
+    remoteVideos = SAMPLE_VIDEOS,
+    baselineLocalVideos = null,
+    baselineRev = null,
+    manifestFileId = "manifest-file-1",
   } = {}) {
     const events = [];
+    const remoteBytes = dsp.packSnapshot({ data: remoteVideos });
+    const remoteChecksum = await dsp.sha256Hex(remoteBytes);
     const oldBytes = dsp.packSnapshot({ data: initialVideos });
     const oldChecksum = await dsp.sha256Hex(oldBytes);
+    const baseLocalBytes = dsp.packSnapshot({
+      data: baselineLocalVideos ?? initialVideos,
+    });
+    const baseLocalChecksum = await dsp.sha256Hex(baseLocalBytes);
 
     const entries = historyRevs.map((rev, i) =>
       i === 0
-        ? makeEntry(rev, `file_v${rev}`, "0", { checksum: oldChecksum, sizeBytes: oldBytes.length })
+        ? makeEntry(rev, `file_v${rev}`, "0", {
+            checksum: remoteChecksum,
+            sizeBytes: remoteBytes.length,
+          })
         : makeEntry(rev, `file_v${rev}`, String(rev))
     );
     let storedManifest = makeManifest(entries);
@@ -230,27 +245,40 @@ describe("overwriteLatestBackup", () => {
     );
     let storedEtag = '"etag-v1"';
     const metaStore = new Map();
+    let authed = true;
+    let activeToken = "token-123";
+    let localState = {
+      videos: structuredClone(currentVideos),
+      revision: 1,
+    };
+    let capturedOnUnauthorized = null;
+    let capturedGetToken = null;
+    let disconnectCalls = 0;
 
     const engine = {
       clientId: "client-id",
       appName: "YouTube Bookmarker",
       selectedFolderId: undefined,
       accountId: "acct-1",
-      isAuthenticated: () => true,
+      isAuthenticated: () => authed,
+      async disconnect() {
+        disconnectCalls += 1;
+        authed = false;
+      },
       async fetchManifest() {
         return {
           folderId: "folder-1",
           folderName: "YouTube Bookmarker Backups",
           canWrite: true,
           unavailable: {},
-          manifestFileId: "manifest-file-1",
+          manifestFileId,
           etag: storedEtag,
           manifestHash: storedManifestHash,
           manifest: storedManifest,
         };
       },
       async downloadSnapshot() {
-        return new Blob([oldBytes], { type: "application/zip" });
+        return new Blob([remoteBytes], { type: "application/zip" });
       },
       async push() {
         events.push("engine.push");
@@ -265,7 +293,7 @@ describe("overwriteLatestBackup", () => {
       "__drive_sync__:" +
       JSON.stringify([engine.clientId, engine.appName, "YouTube Bookmarker Backups"]);
 
-    if (baselineMatchesHead) {
+    if (baselineMatchesHead && entries.length > 0) {
       metaStore.set(
         metaKey,
         JSON.stringify({
@@ -273,21 +301,31 @@ describe("overwriteLatestBackup", () => {
           personalId: "folder-1",
           accountId: "acct-1",
           folderId: "folder-1",
-          fileId: entries[0].fileId,
-          rev: entries[0].rev,
-          checksum: entries[0].checksum,
-          local: oldChecksum,
+          fileId: baselineRev ? `file_v${baselineRev}` : entries[0].fileId,
+          rev: baselineRev ?? entries[0].rev,
+          checksum: baselineRev ? oldChecksum : entries[0].checksum,
+          local: baseLocalChecksum,
           deviceId: "device-1",
         })
       );
     }
 
     const client = {
+      async checkSnapshot(_parent, id) {
+        events.push(`checkSnapshot:${id}`);
+      },
+      async downloadBinary(id) {
+        await capturedGetToken();
+        events.push(`downloadBinary:${id}`);
+        return remoteBytes;
+      },
       async findFileInFolder(_folderId, fileName) {
+        await capturedGetToken();
         events.push(`find:${fileName}`);
-        return { id: "manifest-file-1", mimeType: "application/json" };
+        return { id: manifestFileId, mimeType: "application/json" };
       },
       async readJson() {
+        await capturedGetToken();
         events.push("readJson:manifest");
         return {
           data: structuredClone(storedManifest),
@@ -296,6 +334,7 @@ describe("overwriteLatestBackup", () => {
         };
       },
       async uploadFile(params) {
+        await capturedGetToken();
         if (params.mimeType === "application/zip") {
           events.push("upload:zip");
           return {
@@ -309,29 +348,78 @@ describe("overwriteLatestBackup", () => {
           throw new ConcurrentWriteError("Precondition failed (412)");
         }
         storedManifest = JSON.parse(params.content);
-        storedManifestHash = await dsp.sha256Hex(new TextEncoder().encode(params.content));
+        storedManifestHash = await dsp.sha256Hex(
+          new TextEncoder().encode(params.content)
+        );
         storedEtag = '"etag-v2"';
-        return { id: "manifest-file-1", name: "manifest.json" };
+        return { id: manifestFileId, name: "manifest.json" };
       },
       async trashSnapshot(_folderId, entry) {
+        await capturedGetToken();
+        if (trashFailFileId && entry.fileId === trashFailFileId) {
+          events.push(`trash-fail:${entry.fileId}`);
+          throw new Error("Trash failed");
+        }
         events.push(`trash:${entry.fileId}`);
       },
     };
 
     const _deps = {
-      getAccessToken: async () => "token-123",
-      createClient: () => client,
+      getAccessToken: async () => activeToken,
+      createClient: (getToken, onUnauthorized) => {
+        capturedGetToken = getToken;
+        capturedOnUnauthorized = onUnauthorized;
+        return client;
+      },
       getMeta: async (k) => metaStore.get(k) ?? null,
       setMeta: async (k, v) => {
         events.push("setMeta");
         metaStore.set(k, v);
       },
-      exportBookmarks: async () => currentVideos,
+      exportBookmarksSnapshot: async () => ({
+        videos: structuredClone(localState.videos),
+        revision: localState.revision,
+        json: JSON.stringify(localState.videos),
+      }),
+      importBookmarksIfUnchanged: async (videos, expectedRev, expectedJson) => {
+        events.push(`importIfUnchanged:rev${expectedRev}`);
+        if (
+          localState.revision !== expectedRev ||
+          JSON.stringify(localState.videos) !== expectedJson
+        ) {
+          return false;
+        }
+        localState = {
+          videos: structuredClone(videos),
+          revision: localState.revision + 1,
+        };
+        return true;
+      },
       withLock: async (_name, fn) => fn(),
       now: () => new Date("2026-12-30T12:00:00.000Z"),
     };
 
-    return { engine, events, metaStore, metaKey, _deps, getManifest: () => storedManifest };
+    return {
+      engine,
+      events,
+      metaStore,
+      metaKey,
+      _deps,
+      getManifest: () => storedManifest,
+      getLocalState: () => localState,
+      mutateLocal: (videos) => {
+        localState = {
+          videos: structuredClone(videos),
+          revision: localState.revision + 1,
+        };
+      },
+      disconnectMidOp: () => {
+        authed = false;
+        activeToken = null;
+      },
+      triggerUnauthorized: () => capturedOnUnauthorized?.(),
+      getDisconnectCalls: () => disconnectCalls,
+    };
   }
 
   test("uploads ZIP, verifies/patches manifest, updates baseline, and ONLY THEN trashes replaced head", async () => {
@@ -414,6 +502,236 @@ describe("overwriteLatestBackup", () => {
 
     assert.equal(res.unchanged, true);
     assert.deepEqual(h.events, ["setMeta"]);
+  });
+
+  test("auto: true clean fast-forward restores exact head.fileId in lock without calling engine.pull", async () => {
+    const h = await createHarness({
+      initialVideos: SAMPLE_VIDEOS,
+      currentVideos: SAMPLE_VIDEOS,
+      remoteVideos: UPDATED_VIDEOS,
+      baselineLocalVideos: SAMPLE_VIDEOS,
+      baselineRev: 2,
+      historyRevs: [3, 2, 1],
+    });
+    const res = await overwriteLatestBackup({
+      engine: h.engine,
+      maxBackups: 10,
+      auto: true,
+      _deps: h._deps,
+    });
+
+    assert.equal(res.restoredRemote, true);
+    assert.equal(h.events.includes("engine.pull"), false);
+    assert.deepEqual(h.getLocalState().videos, UPDATED_VIDEOS);
+    assert.deepEqual(h.events, [
+      "downloadBinary:file_v3",
+      "find:manifest.json",
+      "readJson:manifest",
+      "importIfUnchanged:rev1",
+      "setMeta",
+    ]);
+  });
+
+  test("auto: true clean fast-forward rejects with ConcurrentWriteError if local changes during download", async () => {
+    const h = await createHarness({
+      initialVideos: SAMPLE_VIDEOS,
+      currentVideos: SAMPLE_VIDEOS,
+      remoteVideos: UPDATED_VIDEOS,
+      baselineLocalVideos: SAMPLE_VIDEOS,
+      baselineRev: 2,
+      historyRevs: [3, 2, 1],
+    });
+    const origCreateClient = h._deps.createClient;
+    h._deps.createClient = (getToken, onUnauthorized) => {
+      const c = origCreateClient(getToken, onUnauthorized);
+      const origDownload = c.downloadBinary;
+      c.downloadBinary = async (id, limit) => {
+        const bytes = await origDownload(id, limit);
+        h.mutateLocal([
+          {
+            id: "dQw4w9WgXcQ",
+            title: "Concurrent Edit",
+            timestamps: [{ timestamp: "00:00:10", description: "edit" }],
+          },
+        ]);
+        return bytes;
+      };
+      return c;
+    };
+
+    await assert.rejects(
+      () =>
+        overwriteLatestBackup({
+          engine: h.engine,
+          maxBackups: 10,
+          auto: true,
+          _deps: h._deps,
+        }),
+      ConcurrentWriteError
+    );
+    assert.equal(h.events.includes("setMeta"), false);
+    assert.equal(h.events.includes("engine.pull"), false);
+  });
+
+  test("conflict use-remote restores exact head.fileId with checkSnapshot on linked folder and rejects concurrent edit", async () => {
+    const h = await createHarness({
+      baselineMatchesHead: false,
+      currentVideos: SAMPLE_VIDEOS,
+      remoteVideos: UPDATED_VIDEOS,
+    });
+    h.engine.selectedFolderId = "linked-folder-42";
+
+    const res = await overwriteLatestBackup({
+      engine: h.engine,
+      maxBackups: 10,
+      onConflict: async () => "use-remote",
+      _deps: h._deps,
+    });
+
+    assert.equal(res.restoredRemote, true);
+    assert.equal(h.events.includes("checkSnapshot:file_v3"), true);
+    assert.equal(h.events.includes("engine.pull"), false);
+    assert.deepEqual(h.getLocalState().videos, UPDATED_VIDEOS);
+
+    const h2 = await createHarness({
+      baselineMatchesHead: false,
+      currentVideos: SAMPLE_VIDEOS,
+      remoteVideos: UPDATED_VIDEOS,
+    });
+    h2._deps.importBookmarksIfUnchanged = async () => false;
+    await assert.rejects(
+      () =>
+        overwriteLatestBackup({
+          engine: h2.engine,
+          maxBackups: 10,
+          onConflict: async () => "use-remote",
+          _deps: h2._deps,
+        }),
+      ConcurrentWriteError
+    );
+    assert.equal(h2.events.includes("setMeta"), false);
+  });
+
+  test("conflict use-local succeeds when unchanged and rejects concurrent local edit", async () => {
+    const hOk = await createHarness({ baselineMatchesHead: false });
+    const res = await overwriteLatestBackup({
+      engine: hOk.engine,
+      maxBackups: 10,
+      onConflict: async () => "use-local",
+      _deps: hOk._deps,
+    });
+    assert.equal(res.replacedRev, 3);
+    assert.equal(hOk.events.includes("upload:zip"), true);
+
+    const hRace = await createHarness({ baselineMatchesHead: false });
+    await assert.rejects(
+      () =>
+        overwriteLatestBackup({
+          engine: hRace.engine,
+          maxBackups: 10,
+          onConflict: async () => {
+            hRace.mutateLocal(UPDATED_VIDEOS);
+            return "use-local";
+          },
+          _deps: hRace._deps,
+        }),
+      ConcurrentWriteError
+    );
+    assert.equal(hRace.events.includes("upload:zip"), false);
+  });
+
+  test("live token revalidation throws AuthRequiredError on mid-operation disconnect before manifest PATCH", async () => {
+    const h = await createHarness();
+    const origCreateClient = h._deps.createClient;
+    h._deps.createClient = (getToken, onUnauthorized) => {
+      const c = origCreateClient(getToken, onUnauthorized);
+      const origUpload = c.uploadFile;
+      c.uploadFile = async (params) => {
+        const res = await origUpload(params);
+        if (params.mimeType === "application/zip") {
+          h.disconnectMidOp();
+        }
+        return res;
+      };
+      return c;
+    };
+
+    await assert.rejects(
+      () =>
+        overwriteLatestBackup({
+          engine: h.engine,
+          maxBackups: 10,
+          _deps: h._deps,
+        }),
+      AuthRequiredError
+    );
+    assert.equal(
+      h.events.some((e) => e.startsWith("upload:manifest:")),
+      false
+    );
+    assert.equal(
+      h.events.some((e) => e.startsWith("trash:")),
+      false
+    );
+
+    h.triggerUnauthorized();
+    assert.equal(h.getDisconnectCalls(), 1);
+  });
+
+  test("rejects mismatched expectedFolderId before mutating Drive", async () => {
+    const h = await createHarness();
+    await assert.rejects(
+      () =>
+        overwriteLatestBackup({
+          engine: h.engine,
+          maxBackups: 10,
+          expectedFolderId: "different-folder",
+          _deps: h._deps,
+        }),
+      /Drive folder changed/i
+    );
+    assert.deepEqual(h.events, []);
+  });
+
+  test("partial trashSnapshot failure still commits manifest and reports cleanupErrors: 1", async () => {
+    const h = await createHarness({
+      historyRevs: [3, 2, 1],
+      trashFailFileId: "file_v3",
+    });
+    const cleanupErrs = [];
+    const res = await overwriteLatestBackup({
+      engine: h.engine,
+      maxBackups: 2,
+      onCleanupError: (err, fileId) => cleanupErrs.push({ err, fileId }),
+      _deps: h._deps,
+    });
+
+    assert.equal(res.replacedRev, 3);
+    assert.equal(res.cleanupErrors, 1);
+    assert.equal(res.trashedCount, 1);
+    assert.deepEqual(
+      res.manifest.history.map((e) => e.rev),
+      [4, 2]
+    );
+    assert.equal(cleanupErrs.length, 1);
+    assert.equal(cleanupErrs[0].fileId, "file_v3");
+    assert.equal(h.events.includes("setMeta"), true);
+  });
+
+  test("delegates empty remote history to engine.push outside the lock", async () => {
+    const h = await createHarness({
+      historyRevs: [],
+      manifestFileId: null,
+    });
+    const res = await overwriteLatestBackup({
+      engine: h.engine,
+      maxBackups: 10,
+      _deps: h._deps,
+    });
+
+    assert.equal(res.replacedRev, null);
+    assert.equal(res.trashedCount, 0);
+    assert.deepEqual(h.events, ["engine.push"]);
   });
 
   test("deleteDriveBackupVersions removes older versions and trashes only after manifest verify", async () => {

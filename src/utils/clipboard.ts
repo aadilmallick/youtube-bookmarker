@@ -8,7 +8,18 @@ function legacyCopy(text: string): boolean {
   field.value = text;
   field.setAttribute("readonly", "");
   field.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
-  document.body.append(field);
+  let host: Element = document.body;
+  const ancestorDialog = previousFocus?.closest("dialog");
+  if (ancestorDialog) {
+    host = ancestorDialog;
+  } else {
+    try {
+      host = document.querySelector("dialog[open]:modal") ?? document.body;
+    } catch {
+      host = document.body;
+    }
+  }
+  host.append(field);
   field.select();
   try {
     return document.execCommand("copy");

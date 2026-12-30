@@ -170,6 +170,11 @@
     }
 
     input[type="checkbox"] {
+      inline-size: auto;
+      min-inline-size: 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
       margin: 0 0.35em 0.1em -1.2em;
       vertical-align: middle;
       accent-color: var(--gh-accent-fg);
@@ -317,7 +322,7 @@
 
   &.is-fill {
     flex: 1;
-    min-block-size: 0;
+    min-block-size: 132px;
   }
 
   &:focus-within {

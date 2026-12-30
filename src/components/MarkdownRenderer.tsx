@@ -23,11 +23,6 @@ export function sanitizeMarkdownUrl(
   const trimmed = sanitized.trim();
   if (!trimmed) return null;
 
-  // Relative paths and in-page anchors are safe.
-  if (trimmed.startsWith("/") || trimmed.startsWith("#") || trimmed.startsWith("./") || trimmed.startsWith("../")) {
-    return trimmed;
-  }
-
   const lower = trimmed.toLowerCase();
   if (lower.startsWith("http://") || lower.startsWith("https://")) {
     return trimmed;
@@ -39,12 +34,7 @@ export function sanitizeMarkdownUrl(
     return trimmed;
   }
 
-  // Drop bare schemes like javascript:, vbscript:, data:text/html, data:image/svg+xml, etc.
-  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
-    return null;
-  }
-
-  return trimmed;
+  return null;
 }
 
 const SafeMarkdownLink: React.FC<
@@ -122,6 +112,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
       disableParsingRawHTML: true,
       forceBlock: true,
       sanitizer: sanitizeMarkdownUrl,
+      slugify: () => "",
       wrapper: React.Fragment,
       overrides: {
         a: { component: SafeMarkdownLink },

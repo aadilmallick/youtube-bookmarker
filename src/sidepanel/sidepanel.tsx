@@ -179,6 +179,10 @@ function safeTimestampToSeconds(timestampStr: string): number {
   return Number.isFinite(num) ? num : 0;
 }
 
+function normalizeDescription(raw: string): string {
+  return raw.trim() ? raw.trimEnd() : "";
+}
+
 /**
  * Light-dismiss fallback for browsers without native <dialog closedby="any"> support.
  */
@@ -310,13 +314,21 @@ const SidePanel: React.FC = () => {
     videoTitle: string;
     timestamp: Timestamp;
   } | null>(null);
+  const [renderedEditTarget, setRenderedEditTarget] = useState<{
+    videoId: string;
+    videoTitle: string;
+    timestamp: Timestamp;
+  } | null>(null);
   const [editDescription, setEditDescription] = useState<string>("");
+  const [editError, setEditError] = useState<string | null>(null);
   const [editTab, setEditTab] = useState<MarkdownEditorTab>("write");
   const [currentDescTab, setCurrentDescTab] =
     useState<MarkdownEditorTab>("write");
   const [addDescTab, setAddDescTab] = useState<MarkdownEditorTab>("write");
   const [editCopyState, setEditCopyState] = useState<"idle" | "copied">("idle");
+  const [editCopyAnnouncement, setEditCopyAnnouncement] = useState<string>("");
   const editCopyTimerRef = useRef<number | null>(null);
+  const editCopySeqRef = useRef<number>(0);
   const editDialogRef = useRef<HTMLDialogElement>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -530,6 +542,7 @@ const SidePanel: React.FC = () => {
     setCustomTitle("");
     setTimestamp("");
     setDescription("");
+    setAddDescTab("write");
     setFormErrors({});
     setShowAddForm(true);
     requestAnimationFrame(() => {
@@ -677,7 +690,7 @@ const SidePanel: React.FC = () => {
       await addTimestampSync(
         {
           timestamp: formattedTs,
-          description: descInput.trim(),
+          description: normalizeDescription(descInput),
         },
         targetVideoId,
         targetTitle
@@ -749,7 +762,7 @@ const SidePanel: React.FC = () => {
       await addTimestampSync(
         {
           timestamp: formattedTs,
-          description: description.trim(),
+          description: normalizeDescription(description),
         },
         id,
         title
@@ -789,15 +802,31 @@ const SidePanel: React.FC = () => {
     }
   };
 
+  const announceEditCopy = (msg: string) => {
+    editCopySeqRef.current += 1;
+    setEditCopyAnnouncement(editCopySeqRef.current % 2 === 1 ? msg : `${msg}\u00A0`);
+  };
+
   const openEditModal = (video: Video, ts: Timestamp) => {
-    setEditingTimestamp({
+    const target = {
       videoId: video.id,
       videoTitle: video.title,
       timestamp: ts,
-    });
+    };
+    setEditingTimestamp(target);
+    setRenderedEditTarget(target);
     setEditDescription(ts.description);
+    setEditError(null);
     setEditTab("write");
     setEditCopyState("idle");
+    setEditCopyAnnouncement("");
+  };
+
+  const closeEditSheet = () => {
+    setEditingTimestamp(null);
+    setEditError(null);
+    setEditCopyState("idle");
+    setEditCopyAnnouncement("");
   };
 
   const saveEdit = async () => {
@@ -805,15 +834,18 @@ const SidePanel: React.FC = () => {
 
     try {
       setSubmitting(true);
+      setEditError(null);
       await editDescriptionSync(editingTimestamp.videoId, {
         timestamp: editingTimestamp.timestamp.timestamp,
-        description: editDescription.trim(),
+        description: normalizeDescription(editDescription),
       });
       toast.success("Description updated!");
-      setEditingTimestamp(null);
+      closeEditSheet();
       await loadVideos(false);
     } catch (err: any) {
-      toast.error("Failed to update description: " + err.message);
+      setEditError(
+        "Failed to update description: " + (err?.message || "Unknown error")
+      );
     } finally {
       setSubmitting(false);
     }
@@ -831,14 +863,16 @@ const SidePanel: React.FC = () => {
       if (editCopyTimerRef.current !== null) {
         window.clearTimeout(editCopyTimerRef.current);
       }
+      setEditError(null);
       setEditCopyState("copied");
-      toast.success("Copied markdown description!");
+      announceEditCopy("Copied markdown description.");
       editCopyTimerRef.current = window.setTimeout(() => {
         setEditCopyState("idle");
         editCopyTimerRef.current = null;
       }, 1800);
     } catch {
-      toast.error("Failed to copy description.");
+      setEditError("Failed to copy description.");
+      announceEditCopy("Failed to copy description.");
     }
   };
 
@@ -1175,7 +1209,7 @@ const SidePanel: React.FC = () => {
                     >
                       {currentVideoSortedTimestamps.map((ts) => (
                         <BookmarkRow
-                          key={ts.timestamp}
+                          key={`${activeTabInfo.videoId}:${ts.timestamp}`}
                           timestamp={ts}
                           videoTitle={
                             currentVideo?.title || activeTabInfo.title
@@ -1516,7 +1550,7 @@ const SidePanel: React.FC = () => {
                             <ul className="timestamps-list" role="list">
                               {sortedTimestamps.map((ts) => (
                                 <BookmarkRow
-                                  key={ts.timestamp}
+                                  key={`${video.id}:${ts.timestamp}`}
                                   timestamp={ts}
                                   videoTitle={video.title}
                                   actionKind="open"
@@ -1629,11 +1663,10 @@ const SidePanel: React.FC = () => {
           if (editDialogRef.current) {
             editDialogRef.current.returnValue = "";
           }
-          setEditingTimestamp(null);
-          setEditCopyState("idle");
+          closeEditSheet();
         }}
       >
-        {editingTimestamp && (
+        {(editingTimestamp ?? renderedEditTarget) && (
           <form className="bottom-sheet-form" onSubmit={handleSaveEdit}>
             <div className="bottom-sheet-handle" aria-hidden="true" />
             <div className="bottom-sheet-header">
@@ -1641,10 +1674,10 @@ const SidePanel: React.FC = () => {
                 <h1 id="edit-dialog-title">Edit Bookmark</h1>
                 <div className="dialog-meta">
                   <span className="dialog-timestamp-pill">
-                    {editingTimestamp.timestamp.timestamp}
+                    {(editingTimestamp ?? renderedEditTarget)!.timestamp.timestamp}
                   </span>
                   <span className="dialog-video-name">
-                    {editingTimestamp.videoTitle}
+                    {(editingTimestamp ?? renderedEditTarget)!.videoTitle}
                   </span>
                 </div>
               </div>
@@ -1664,11 +1697,18 @@ const SidePanel: React.FC = () => {
                     <FaCopy aria-hidden="true" />
                   )}
                 </button>
+                <span
+                  className="visually-hidden"
+                  role="status"
+                  aria-live="polite"
+                >
+                  {editCopyAnnouncement}
+                </span>
                 <button
                   type="button"
                   className="icon-btn dialog-close-btn"
                   aria-label="Close edit sheet"
-                  onClick={() => setEditingTimestamp(null)}
+                  onClick={closeEditSheet}
                 >
                   <FaTimes aria-hidden="true" />
                 </button>
@@ -1676,11 +1716,19 @@ const SidePanel: React.FC = () => {
             </div>
 
             <div className="bottom-sheet-body">
+              {editError && (
+                <p className="bottom-sheet-error" role="alert">
+                  {editError}
+                </p>
+              )}
               <MarkdownEditor
                 id="edit-description-input"
                 name="editDescription"
                 value={editDescription}
-                onChange={setEditDescription}
+                onChange={(val) => {
+                  setEditDescription(val);
+                  if (editError) setEditError(null);
+                }}
                 activeTab={editTab}
                 onTabChange={setEditTab}
                 textareaRef={editTextareaRef}
@@ -1700,7 +1748,7 @@ const SidePanel: React.FC = () => {
               <button
                 type="button"
                 className="btn-secondary"
-                onClick={() => setEditingTimestamp(null)}
+                onClick={closeEditSheet}
               >
                 Cancel
               </button>

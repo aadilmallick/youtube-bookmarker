@@ -71,29 +71,10 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
     }
   };
 
-  const handleTextareaKeyDown = (
-    e: React.KeyboardEvent<HTMLTextAreaElement>
-  ) => {
-    if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      e.preventDefault();
-      const target = e.currentTarget;
-      const start = target.selectionStart;
-      const end = target.selectionEnd;
-      const nextValue = `${value.slice(0, start)}  ${value.slice(end)}`;
-      onChange(nextValue);
-      requestAnimationFrame(() => {
-        const el = resolvedTextareaRef.current;
-        if (el) {
-          el.selectionStart = el.selectionEnd = start + 2;
-        }
-      });
-      return;
-    }
-    onKeyDown?.(e);
-  };
-
   const writeTabId = `${id}-tab-write`;
   const previewTabId = `${id}-tab-preview`;
+  const writePanelId = `${id}-panel-write`;
+  const previewPanelId = `${id}-panel-preview`;
 
   return (
     <div className={`md-editor ${fillHeight ? "is-fill" : ""}`}>
@@ -108,6 +89,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
           role="tab"
           id={writeTabId}
           aria-selected={tab === "write"}
+          aria-controls={writePanelId}
           tabIndex={tab === "write" ? 0 : -1}
           className="md-editor-tab"
           onClick={() => setTab("write")}
@@ -121,6 +103,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
           role="tab"
           id={previewTabId}
           aria-selected={tab === "preview"}
+          aria-controls={previewPanelId}
           tabIndex={tab === "preview" ? 0 : -1}
           className="md-editor-tab"
           onClick={() => setTab("preview")}
@@ -131,6 +114,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       </div>
 
       <div
+        id={writePanelId}
         role="tabpanel"
         aria-labelledby={writeTabId}
         hidden={tab !== "write"}
@@ -144,7 +128,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
           className="md-editor-textarea"
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          onKeyDown={handleTextareaKeyDown}
+          onKeyDown={onKeyDown}
           placeholder={placeholder}
           disabled={disabled}
           aria-label={ariaLabel}
@@ -152,13 +136,16 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       </div>
 
       <div
+        id={previewPanelId}
         role="tabpanel"
         aria-labelledby={previewTabId}
         hidden={tab !== "preview"}
-        tabIndex={tab === "preview" ? 0 : undefined}
         className="md-editor-panel"
       >
-        <div className="md-editor-preview">
+        <div
+          className="md-editor-preview"
+          tabIndex={tab === "preview" ? 0 : undefined}
+        >
           {value.trim() ? (
             <MarkdownRenderer content={value} compact={compactPreview} />
           ) : (
