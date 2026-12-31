@@ -21,6 +21,19 @@ import {
 import { ToastContainer, toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
 
+// The background worker re-injects this script on tab updates/activation, and after an
+// extension reload the old instance is orphaned (its chrome.* APIs are dead) but its button
+// stays on the page. Tear the previous instance down so a fresh one always owns the UI.
+const CLEANUP_KEY = "__ytBookmarkerCleanup";
+try {
+  (window as any)[CLEANUP_KEY]?.();
+} catch (e) {
+  // old instance may be orphaned; ignore
+}
+document.getElementById("my-extension-root")?.remove();
+document.getElementById("my-modal-container")?.remove();
+document.querySelectorAll(".bookmark-timestamp, .bookmark-description").forEach((el) => el.remove());
+
 // ! Huge discovery: chrome.commands overrides the keyboard shortcuts for all urls, no matter what.
 // ! : to only allow a keyboard shrotcut on a specific site, listen for it from your content script.
 
@@ -77,7 +90,7 @@ function throttle<T extends (...args: any[]) => void>(
   };
 }
 
-onVideoIdChange(
+const stopWatchingVideoId = onVideoIdChange(
   debounce((newVideoId) => {
     console.log("Video ID changed to:", newVideoId);
     // Perform any additional actions when the video ID changes
@@ -104,7 +117,9 @@ function onNetworkIdle(callback: () => void) {
 }
 
 // youtube video player
-const ytPlayer = document.querySelector(".video-stream") as HTMLVideoElement;
+const getPlayer = () =>
+  document.querySelector(".video-stream") as HTMLVideoElement | null;
+let ytPlayer = getPlayer() as HTMLVideoElement;
 
 //  As soon as we're on the youtube watch page, ask background script to send us the video id
 // then set the video id in state, and when button is clicked save the timestamp in storgae
@@ -119,30 +134,27 @@ const BookmarkButton = () => {
         MessageTypes.ASK_VIDEO_ID
       );
 
-      setVideoId(response.videoId);
+      setVideoId(response?.videoId ?? "");
     }
 
-    sendMessage();
+    sendMessage().catch(() => {});
   }, []);
 
   // * the fucking reason because this didn't work was because I forgot about the dependencies!!!
 
   useEffect(() => {
-    if (videoId === "") {
-      return;
-    }
     async function listener(event) {
       if (event.ctrlKey && String.fromCharCode(event.keyCode) === "B") {
         event.preventDefault();
         event.stopPropagation();
-        await addBookmark(videoId);
+        await addBookmark();
       }
     }
     document.addEventListener("keydown", listener, true);
     return () => {
-      document.removeEventListener("keydown", listener);
+      document.removeEventListener("keydown", listener, true);
     };
-  }, [videoId]);
+  }, []);
 
   useEffect(() => {
     // listen for seek to current time message, and seek to selected timestamp
@@ -150,50 +162,67 @@ const BookmarkButton = () => {
       MessageTypes.SEEK_TO_TIME,
       async (message, sender, sendResponse) => {
         const time = message.payload.time;
-        ytPlayer.currentTime = time;
-        ytPlayer.play();
+        const player = getPlayer();
+        if (!player) return;
+        player.currentTime = time;
+        player.play();
         sendResponse({ success: true });
       }
     );
 
     return () => {
-      chrome.runtime.onMessage.removeListener(callback);
+      try {
+        chrome.runtime.onMessage.removeListener(callback);
+      } catch (e) {
+        // extension context already invalidated
+      }
     };
   }, []);
 
-  const addBookmark = async (videoId: string) => {
-    const videoTitle = document.querySelector(
-      "#below #title h1 yt-formatted-string"
-    ).textContent;
+  const showError = (message: string) =>
+    toast(message, { position: "top-right", autoClose: 3000, type: "error" });
 
-    if (videoId === "") {
-      toast("something went wrong. Maybe refresh the page", {
-        position: "top-right",
-        autoClose: 2000,
-        type: "error",
-      });
+  const addBookmark = async () => {
+    // after an extension reload/update this orphaned script can no longer talk to the extension
+    if (!chrome.runtime?.id) {
+      showError("Youtube Bookmarker was updated. Refresh this page to bookmark.");
       return;
     }
 
-    let videoIdUrl = new URL(window.location.href).searchParams.get("v");
+    // always read the live video id from the URL, not state captured at mount
+    const videoIdUrl = new URL(window.location.href).searchParams.get("v");
+    const player = getPlayer();
+    if (!videoIdUrl || !player) {
+      showError("something went wrong. Maybe refresh the page");
+      return;
+    }
 
-    // maybe check if we have the correct video id, queu bug
+    const videoTitle =
+      document
+        .querySelector("#below #title h1 yt-formatted-string")
+        ?.textContent?.trim() ||
+      document.querySelector("h1.ytd-watch-metadata")?.textContent?.trim() ||
+      document.title.replace(/ - YouTube$/, "");
 
-    await addTimestampSync(
-      {
-        description: "",
-        // simple utility function. This works. Ignore it
-        timestamp: convertSecondsToTimestamp(ytPlayer.currentTime),
-      },
-      videoIdUrl,
-      videoTitle
-    );
-    clearTimestamps();
-    loadTimestamps();
-    toast("bookmark added", {
-      position: "top-right",
-      autoClose: 2000,
-    });
+    try {
+      await addTimestampSync(
+        {
+          description: "",
+          timestamp: convertSecondsToTimestamp(player.currentTime),
+        },
+        videoIdUrl,
+        videoTitle
+      );
+      clearTimestamps();
+      loadTimestamps();
+      toast("bookmark added", {
+        position: "top-right",
+        autoClose: 2000,
+      });
+    } catch (err) {
+      console.error("Failed to add bookmark", err);
+      showError("Couldn't add bookmark. Refresh the page and try again.");
+    }
   };
 
   return (
@@ -201,7 +230,7 @@ const BookmarkButton = () => {
       {/* add custom button to youtube player */}
       <button
         className="ytp-button up-btn"
-        onClick={() => addBookmark(videoId)}
+        onClick={() => addBookmark()}
       >
         <span>B+</span>
       </button>
@@ -254,7 +283,7 @@ async function loadTimestamps() {
   );
   if (!progressBar) return;
 
-  const videoDurationInSeconds = ytPlayer.duration;
+  const videoDurationInSeconds = getPlayer()?.duration ?? ytPlayer?.duration;
 
   const videoId = new URL(window.location.href).searchParams.get("v");
   const video = await getVideoSync(videoId);
@@ -342,3 +371,17 @@ if (!videoContainer?.querySelector("#my-modal-container")) {
   videoContainer?.prepend(modalContainer);
   root2.render(<Modal />);
 }
+
+(window as any)[CLEANUP_KEY] = () => {
+  stopWatchingVideoId();
+  try {
+    root.unmount();
+    root2.unmount();
+  } catch (e) {
+    // ignore
+  }
+  container.remove();
+  modalContainer.remove();
+  clearTimestamps();
+  document.querySelectorAll(".bookmark-description").forEach((el) => el.remove());
+};
